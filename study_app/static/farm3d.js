@@ -287,6 +287,72 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     ripples.push(r);
   });
 
+  // 水域の判定。川は常に通行不可、湖はボートがあれば通行可能。
+  const LAKE_RX = 58, LAKE_RZ = 41, RIVER_HALF = 14, WATER_MARGIN = 8;
+  function distToSegment(px, pz, a, b) {
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const len2 = dx * dx + dz * dz || 1;
+    const t = Math.max(0, Math.min(1, ((px - a.x) * dx + (pz - a.z) * dz) / len2));
+    const cx = a.x + dx * t, cz = a.z + dz * t;
+    return { dist: Math.hypot(px - cx, pz - cz), cx, cz };
+  }
+  function nearestRiver(px, pz) {
+    let best = { dist: Infinity, cx: px, cz: pz };
+    for (let i = 0; i < riverPoints.length - 1; i++) {
+      const s = distToSegment(px, pz, riverPoints[i], riverPoints[i + 1]);
+      if (s.dist < best.dist) best = s;
+    }
+    return best;
+  }
+  function isInLake(pos, margin = 0) {
+    const dx = (pos.x - lakeX) / (LAKE_RX + margin);
+    const dz = (pos.y - lakeZ) / (LAKE_RZ + margin);
+    return dx * dx + dz * dz <= 1;
+  }
+  function isInRiver(pos, margin = 0) { return nearestRiver(pos.x, pos.y).dist <= RIVER_HALF + margin; }
+  function waterBlocked(pos) {
+    if (isInRiver(pos, WATER_MARGIN)) return true;
+    if (isInLake(pos, WATER_MARGIN)) return !hasBoat;
+    return false;
+  }
+  function pushOutOfWater(pos) {
+    const p = { x: pos.x, y: pos.y };
+    for (let i = 0; i < 3; i++) {
+      if (isInLake(p, WATER_MARGIN)) {
+        const rx = LAKE_RX + WATER_MARGIN, rz = LAKE_RZ + WATER_MARGIN;
+        const dx = (p.x - lakeX) / rx, dz = (p.y - lakeZ) / rz;
+        const d = Math.hypot(dx, dz) || 1;
+        p.x = lakeX + (dx / d) * rx * 1.02;
+        p.y = lakeZ + (dz / d) * rz * 1.02;
+      }
+      const river = nearestRiver(p.x, p.y);
+      const min = RIVER_HALF + WATER_MARGIN;
+      if (river.dist < min) {
+        const nx = river.dist > 0.001 ? (p.x - river.cx) / river.dist : 1;
+        const nz = river.dist > 0.001 ? (p.y - river.cz) / river.dist : 0;
+        p.x = river.cx + nx * min * 1.02;
+        p.y = river.cz + nz * min * 1.02;
+      }
+    }
+    return p;
+  }
+  function noticeWater(pos, lake) {
+    if (nowMs - waterNoticeAt < 3000) return;
+    waterNoticeAt = nowMs;
+    say(pos.x, pos.y - 30, lake && !hasBoat ? '湖には ボートが 必要だよ' : '川は 歩いては 渡れないよ', 'pink');
+  }
+
+  // ボート（湖に入ったときだけ表示する）
+  const boatGroup = new THREE.Group();
+  const hull = ball(boatGroup, 3.4, 0xb5793f, 0, 0, 0); hull.scale.set(1.5, 0.5, 1);
+  const inner = ball(boatGroup, 2.7, 0x8b5a2c, 0, 0.75, 0); inner.scale.set(1.4, 0.35, 0.9);
+  rod(boatGroup, 0.16, 5, 0x8a5a32, 0, 3, 0);
+  const sail = box(boatGroup, 2.4, 3, 0.16, 0xfff4dc, 1, 3.4, 0, { cast: false });
+  sail.rotation.z = -0.25;
+  boatGroup.scale.setScalar(1.4);
+  boatGroup.visible = false;
+  scene.add(boatGroup);
+
   // 雲
   const clouds = [];
   [[0, 150, 1], [520, 190, 0.75], [1120, 130, 1.1], [1650, 175, 0.85]].forEach(([x, y, s]) => {
@@ -351,6 +417,8 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   let houseListener = null;
   let currentArea = null;
   let scenery = [];
+  let hasBoat = false;
+  let waterNoticeAt = 0;
 
   // 主人公だけ少し頭の大きい「ちび少年」にする。目はまばたきできるグループにまとめる。
   function makeHero(shirt) {
@@ -666,7 +734,10 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
 
   // ---------------------------------------------------------------- データと判定
   function clampToWorld(pos) {
-    return { x: Math.max(12, Math.min(WORLD.w - 12, pos.x)), y: Math.max(12, Math.min(WORLD.h - 12, pos.y)) };
+    const p = { x: Math.max(12, Math.min(WORLD.w - 12, pos.x)), y: Math.max(12, Math.min(WORLD.h - 12, pos.y)) };
+    if (!waterBlocked(p)) return p;
+    noticeWater(p, isInLake(p, WATER_MARGIN) && !isInRiver(p, WATER_MARGIN));
+    return pushOutOfWater(p);
   }
   function areaAt(pos) {
     for (let i = ZONES.length - 1; i >= 0; i--) {
@@ -953,10 +1024,17 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     const dx = player.tx - player.x, dy = player.ty - player.y;
     const d = Math.hypot(dx, dy);
     if (d > 2) {
-      player.moving = true;
       const step = Math.min(d, player.speed * dt);
-      player.x += dx / d * step; player.y += dy / d * step;
-      player.facing = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+      const next = clampToWorld({ x: player.x + dx / d * step, y: player.y + dy / d * step });
+      const moved = Math.hypot(next.x - player.x, next.y - player.y);
+      if (moved > 0.01) {
+        player.x = next.x; player.y = next.y;
+        player.moving = true;
+        player.facing = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+      } else {
+        player.moving = false;
+        player.tx = player.x; player.ty = player.y;
+      }
     } else player.moving = false;
   }
 
