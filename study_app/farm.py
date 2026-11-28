@@ -168,6 +168,21 @@ GATHER_SPOTS: Dict[str, Dict[str, Any]] = {
                   "interval": 120, "yield": 3, "description": "鉄こうみゃくで 鉄を 掘る", "required_tool": "steel_pickaxe"},
 }
 
+# たろうさんの いえの 売店: ポイントだけで 買える 資材
+# amount は 1回の お買いもので 手に入る 個数（鉄から 始められる ように 用意）
+SHOP_OFFERS: Dict[str, Dict[str, Any]] = {
+    "coal": {
+        "name": "石炭", "emoji": "⚫", "resource": "coal",
+        "cost": {"points": 30}, "amount": 2,
+        "description": "ストーブや 道具づくりに 使える 石炭を 2こ 買えます。",
+    },
+    "iron": {
+        "name": "鉄", "emoji": "🔩", "resource": "iron",
+        "cost": {"points": 60}, "amount": 1,
+        "description": "道具や 工房づくりに 必要な 鉄を 1こ 買えます。",
+    },
+}
+
 RESOURCE_META: Dict[str, Dict[str, Any]] = {
     "vegetable": {"name": "野菜", "emoji": "🥬", "category": "food", "feed_value": 2, "eat_value": 12},
     "fruit": {"name": "くだもの", "emoji": "🍓", "category": "food", "feed_value": 2, "eat_value": 10},
@@ -263,6 +278,7 @@ def catalog() -> Dict[str, Any]:
         "tool_blueprints": [{"key": key, **value} for key, value in TOOL_BLUEPRINTS.items()],
         "gather_spots": [{"key": key, **value} for key, value in GATHER_SPOTS.items()],
         "resources": [{"key": key, **value} for key, value in RESOURCE_META.items()],
+        "shop": [{"key": key, **value} for key, value in SHOP_OFFERS.items()],
         "personalities": [{"key": key, **value} for key, value in ANIMAL_PERSONALITIES.items()],
         "workers": [{"key": key, **value} for key, value in WORKER_CANDIDATES.items()],
         "plot_expansion_cost": PLOT_EXPANSION_COST,

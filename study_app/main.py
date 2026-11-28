@@ -30,13 +30,22 @@ from .models import (
     AccountCreate, AnswerRequest, DeleteAccountRequest, FarmAccountRequest, FarmAnimalBuyRequest,
     FarmBuildingRequest, FarmBuyToolRequest, FarmCollectRequest, FarmCollectWorkerRequest, FarmConvertFeedRequest,
     FarmEatRequest, FarmFeedAnimalRequest, FarmGatherRequest,
-    FarmHarvestRequest, FarmHireWorkerRequest, FarmPlantRequest, FarmToolActionRequest,
+    FarmHarvestRequest, FarmHireWorkerRequest, FarmPlantRequest, FarmShopBuyRequest, FarmToolActionRequest,
     LoginRequest, MissionClaimRequest, QuizRequest,
 )
 from .store import ProgressStore
 
 app = FastAPI(title="まなびサポート", description="小学生向け 算数・国語 学習支援アプリ")
 store = ProgressStore(DB_PATH)
+
+
+@app.middleware("http")
+async def _no_cache_for_assets(request, call_next):
+    """画面・静的ファイルの古いキャッシュが残らないようにする。"""
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 _quizzes: "OrderedDict[str, dict]" = OrderedDict()
 _quiz_lock = threading.Lock()
@@ -368,9 +377,19 @@ def farm_eat(request: FarmEatRequest):
     return _farm_action(store.eat, request.account_id, request.resource, request.amount)
 
 
+@app.post("/api/farm/shop/buy")
+def farm_shop_buy(request: FarmShopBuyRequest):
+    return _farm_action(store.buy_shop_resource, request.account_id, request.resource, request.amount)
+
+
 @app.post("/api/farm/buy-tool")
 def farm_buy_tool(request: FarmBuyToolRequest):
     return _farm_action(store.buy_tool, request.account_id, request.tool)
+
+
+@app.post("/api/farm/develop-tool")
+def farm_develop_tool(request: FarmBuyToolRequest):
+    return _farm_action(store.develop_tool, request.account_id, request.tool)
 
 
 @app.post("/api/farm/tool-action")
@@ -383,4 +402,4 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    uvicorn.run(app, host="127.0.0.1", port=8001)

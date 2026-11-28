@@ -1,3 +1,6 @@
+import { createFarmGame } from './farm3d.js?v=3d3';
+import { createRoomScene } from './room3d.js?v=3d3';
+
 (() => {
   const $ = (id) => document.getElementById(id);
   const state = {
@@ -21,6 +24,8 @@
     selectedCrop: 'cabbage',
     farmTimer: null,
     farmSignature: null,
+    houseBubbleTimer: null,
+    houseShopLoading: false,
   };
 
   const sections = { setup: $('setup'), quiz: $('quiz'), result: $('result') };
@@ -489,802 +494,162 @@
   }
 
   // ---------------- 農場GUI ----------------
-  const farmGame = (() => {
-    const canvas = $('farm-canvas');
-    const ctx = canvas.getContext('2d');
-    const panel = $('farm-action-panel');
-    const player = {
-      x: 480, y: 300, tx: 480, ty: 300, speed: 180, moving: false, facing: 'down',
-      step: 0, blink: 0, blinkAt: 1.5, cheer: 0, wave: 0,
+  function webglFallback(name) {
+    const screen = document.querySelector(name === 'farm' ? '.game-screen' : '.house-scene');
+    if (screen) {
+      const msg = el('div', 'webgl-error', '3D 表示を はじめられませんでした。ブラウザの WebGL 設定を ご確認ください。');
+      screen.appendChild(msg);
+    }
+    return {
+      updateFromFarm() {}, hidePanel() {}, getSelectedPlot() { return null; },
+      reactToAction() {}, onEnter() {}, onLeave() {}, travelTo() {},
+      setAreaListener() {}, setWorkshopListener() {}, setHouseListener() {},
+      render() {}, say() {}, rest() {}, petCat() {},
     };
-    let interactables = [];
-    let selected = null;
-    let lastTs = 0;
-    let raf = 0;
-    let nowMs = 0;
-    const anim = new Map();
-    const bubbles = [];
-    const particles = [];
-    const PERSONALITY_LINES = {
-      genki: ['いっしょに あそぼ！', 'げんき！ げんき！', 'たのしいね！'],
-      otonashii: ['こんにちは…', 'ゆっくり していこうね', 'あなたが 来ると うれしい'],
-      kuishinbo: ['おいしいもの ある？', 'おなか すいちゃった…', 'ごはん たのしみ！'],
-      nonbiri: ['のんびり してるよ〜', '今日も いい おてんき', 'のんびり だねぇ'],
-      nakayoshi: ['だいすき！', 'また 来てね！', 'なかよし だね💛'],
-    };
-
-    // 画面より広い牧場。カメラが主人公についていく
-    const WORLD = { w: 1800, h: 1000 };
-    const view = { x: 0, y: 0 };
-    const ZONES = [
-      { name: '🌾 畑エリア', x: 30, y: 90, w: 660, h: 310, color: '#efe0b8', border: '#d2c08f' },
-      { name: '🐄 どうぶつの牧場', x: 760, y: 90, w: 500, h: 450, color: '#dcf0c4', border: '#95c47a' },
-      { name: '🏠 働き手のむら', x: 1330, y: 90, w: 440, h: 450, color: '#f7e6c8', border: '#d8b98a' },
-      { name: '🌲 もりと こうみゃく', x: 30, y: 470, w: 660, h: 470, color: '#cde9bf', border: '#8fbd80' },
-      { name: '🌻 ひろば', x: 760, y: 590, w: 1010, h: 350, color: '#e9f0c2', border: '#b4c98a' },
-    ];
-    const BUILDING_SPOTS = [[860, 700], [1060, 760], [1260, 700], [1460, 760], [1660, 700]];
-    const decor = [];
-    for (let i = 0; i < 90; i++) {
-      decor.push({
-        x: 20 + ((i * 233 + 47) % (WORLD.w - 40)),
-        y: 20 + ((i * 181 + 83) % (WORLD.h - 40)),
-        emoji: ['🌸', '🌼', '🌿', '🍀', '🌱'][i % 5],
-      });
-    }
-    let scenery = [];
-    const keys = new Set();
-    let keyWalking = false;
-    const keyDirs = {
-      ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0],
-      w: [0, -1], s: [0, 1], a: [-1, 0], d: [1, 0],
-    };
-
-    function toWorldPos(evt) {
-      const rect = canvas.getBoundingClientRect();
-      return {
-        x: (evt.clientX - rect.left) * (canvas.width / rect.width) + view.x,
-        y: (evt.clientY - rect.top) * (canvas.height / rect.height) + view.y,
-      };
-    }
-
-    function clampToWorld(pos) {
-      return {
-        x: Math.max(12, Math.min(WORLD.w - 12, pos.x)),
-        y: Math.max(12, Math.min(WORLD.h - 12, pos.y)),
-      };
-    }
-
-    function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
-    function itemPos(it) {
-      const a = anim.get(it.id);
-      if (!a) return { x: it.x, y: it.y };
-      if (it.type === 'animal') {
-        const hop = a.happy > 0 ? Math.abs(Math.sin((1.4 - a.happy) * 12)) * 5 : 0;
-        return { x: it.x + a.ox, y: it.y + a.oy + Math.sin(nowMs / 350 + a.phase) * 2 - hop };
-      }
-      if (it.type === 'worker') return { x: it.x + a.ox, y: it.y + a.oy };
-      if (it.type === 'gather') return { x: it.x, y: it.y + (a.oy || 0) };
-      return { x: it.x, y: it.y };
-    }
-
-    function say(x, y, text, tone = 'white') {
-      bubbles.push({ x, y: y - 40, text, tone, life: 2.6 });
-      if (bubbles.length > 8) bubbles.shift();
-    }
-
-    function burst(x, y, emojis, count = 5) {
-      for (let i = 0; i < count; i++) {
-        particles.push({
-          x: x + (Math.random() - 0.5) * 34,
-          y: y + (Math.random() - 0.5) * 18,
-          vx: (Math.random() - 0.5) * 40,
-          vy: -28 - Math.random() * 48,
-          life: 0.9 + Math.random() * 0.6,
-          emoji: emojis[i % emojis.length],
-          size: 13 + Math.random() * 8,
-          rot: Math.random() * Math.PI,
-          spin: (Math.random() - 0.5) * 4,
-        });
-      }
-      if (particles.length > 70) particles.splice(0, particles.length - 70);
-    }
-
-    function hidePanel() { panel.classList.add('hidden'); panel.innerHTML = ''; }
-
-    function showPanel(item) {
-      selected = item;
-      panel.innerHTML = '';
-      panel.appendChild(el('h3', '', item.title));
-      panel.appendChild(el('p', '', item.info || ''));
-      if (item.detail) panel.appendChild(el('p', '', item.detail));
-      const actions = el('div', 'actions');
-      (item.actions || []).forEach((a) => {
-        const btn = el('button', 'small-btn' + (a.primary ? ' sub' : ''));
-        btn.type = 'button';
-        btn.textContent = a.label;
-        btn.disabled = !!a.disabled;
-        btn.addEventListener('click', () => a.run());
-        actions.appendChild(btn);
-      });
-      const close = el('button', 'small-btn');
-      close.type = 'button';
-      close.textContent = 'とじる';
-      close.addEventListener('click', () => { selected = null; hidePanel(); });
-      actions.appendChild(close);
-      panel.appendChild(actions);
-      panel.classList.remove('hidden');
-    }
-
-    function buildInteractables(data) {
-      const items = [];
-      const accountId = state.account.id;
-      const plots = data.plots.filter(p => p.unlocked);
-      const cols = 6;
-      const plotW = 92, plotH = 72, startX = 40, startY = 90;
-      plots.forEach((plot, i) => {
-        const col = i % cols;
-        const row = Math.floor(i / cols);
-        const x = startX + col * (plotW + 14) + plotW / 2;
-        const y = startY + row * (plotH + 14) + plotH / 2;
-        const actions = [];
-        if (!plot.crop) {
-          actions.push({ label: 'たねを植える', primary: true, run: () => farmPost('/api/farm/plant', { account_id: accountId, plot: plot.index, crop: state.selectedCrop }) });
-        } else if (plot.ready) {
-          actions.push({ label: '収穫する', primary: true, run: () => farmPost('/api/farm/harvest', { account_id: accountId, plot: plot.index }) });
-        }
-        items.push({
-          id: `plot-${plot.index}`, type: 'plot', x, y, w: plotW, h: plotH, r: 52,
-          title: `畑 ${plot.index + 1}`, plot,
-          info: !plot.crop ? '空き畑です。たねを植えられます。' : plot.ready ? `${plot.emoji} ${plot.name} が収穫できます！` : `${plot.emoji} ${plot.name} 育成中`,
-          detail: !plot.crop ? `選択中のたね: ${state.selectedCrop}` : plot.ready ? `${resLabel(plot.resource)}+${plot.yield || 0}` : `あと ${plot.remaining} 秒`,
-          actions,
-        });
-      });
-
-      (data.gathers || []).forEach((g, i) => {
-        const x = 150 + (i % 2) * 300;
-        const y = 630 + Math.floor(i / 2) * 190;
-        const locked = !!g.locked;
-        items.push({
-          id: `gather-${g.key}`, type: 'gather', x, y, r: 42, gather: g,
-          title: `${g.emoji} ${g.name}`,
-          info: locked ? `🔒 ${g.required_tool_name || '道具'} が必要` : g.ready ? `${g.resource_name}を集められます` : `あと ${g.remaining} 秒`,
-          detail: `${g.resource_name}+${g.yield}`,
-          actions: [{ label: locked ? '道具が必要' : g.ready ? '集める' : '準備中', primary: g.ready, disabled: !g.ready || locked, run: () => farmPost('/api/farm/gather', { account_id: accountId, spot: g.key }) }],
-        });
-      });
-
-      (data.animals || []).forEach((a, i) => {
-        const x = 880 + (i % 3) * 130;
-        const y = 220 + Math.floor(i / 3) * 130;
-        const feedableKeys = ['vegetable','fruit','carrot','feed'];
-        const feedRes = feedableKeys.find(k => ((data.inventory || {})[k] || 0) > 0) || 'vegetable';
-        const fullness = Number(a.fullness || 0);
-        const need = Number(a.fullness_need || 80);
-        items.push({
-          id: `animal-${a.id}`, type: 'animal', x, y, r: 34, animal: a,
-          title: `${a.emoji} ${a.nickname || a.name}`,
-          info: a.ready ? `${a.product_emoji} ${a.product} がとれます` : `満腹度 ${fullness}% / ${need}%`,
-          detail: `なかよし度 ${a.bond ?? 0} ・ えさ: ${resLabel(feedRes)}`,
-          actions: [
-            { label: 'えさをあげる', primary: !a.ready, disabled: false, run: () => farmPost('/api/farm/feed-animal', { account_id: accountId, animal_id: a.id, resource: feedRes, amount: 1 }) },
-            { label: a.ready ? '集める' : 'まだ', primary: a.ready, disabled: !a.ready, run: () => farmPost('/api/farm/collect-animal', { account_id: accountId, animal_id: a.id }) },
-          ],
-        });
-      });
-
-      (data.workers || []).forEach((w, i) => {
-        const x = 1400 + (i % 2) * 150;
-        const y = 230 + Math.floor(i / 2) * 150;
-        const actions = [];
-        if (!w.hired) actions.push({ label: '雇う', primary: true, run: () => farmPost('/api/farm/hire-worker', { account_id: accountId, worker_key: w.key }) });
-        else actions.push({ label: w.ready ? '受け取る' : 'はたらき中', primary: w.ready, disabled: !w.ready, run: () => farmPost('/api/farm/collect-worker', { account_id: accountId, worker_key: w.key }) });
-        items.push({
-          id: `worker-${w.key}`, type: 'worker', x, y, r: 34, worker: w,
-          title: `${w.emoji} ${w.name}`,
-          info: !w.hired ? `出会った人。雇えます` : w.ready ? '仕事完了！' : `あと ${w.remaining} 秒`,
-          detail: w.hired ? '' : '雇用コストは下のカードでも確認できます',
-          actions,
-        });
-      });
-
-      interactables = items;
-      scenery = [];
-      (data.buildings || []).forEach((b) => {
-        for (let i = 0; i < Math.min(3, Number(b.count || 0)); i++) scenery.push(b);
-      });
-      items.forEach((it) => {
-        if (!anim.has(it.id)) {
-          anim.set(it.id, {
-            ox: 0, oy: 0, vx: (Math.random() - 0.5) * 20, vy: (Math.random() - 0.5) * 20,
-            phase: Math.random() * Math.PI * 2, nextDir: Math.random() * 2,
-            blink: 0, blinkAt: 1 + Math.random() * 2, happy: 0, wave: 0, facing: 1,
-            greetAt: 0, lastFullness: null, wasReady: null,
-          });
-        }
-      });
-      syncReactions();
-      if (selected) {
-        const fresh = items.find(it => it.id === selected.id);
-        if (fresh && dist(player, itemPos(fresh)) < fresh.r + 40) showPanel(fresh);
-        else { selected = null; hidePanel(); }
-      }
-    }
-
-    // データが変わったときに、キャラクターの喜びや声を出す
-    function syncReactions() {
-      interactables.forEach((it) => {
-        const a = anim.get(it.id);
-        if (!a) return;
-        if (it.type === 'plot') {
-          const ready = !!it.plot.ready;
-          if (a.wasReady === false && ready) burst(it.x, it.y, ['✨', '🌱', '⭐'], 4);
-          a.wasReady = ready;
-        } else if (it.type === 'animal') {
-          const fullness = Number(it.animal.fullness || 0);
-          const ready = !!it.animal.ready;
-          if (a.lastFullness == null) {
-            if (nowMs > 2000) {
-              a.happy = 1.1;
-              say(it.x, it.y, '👋 はじめまして！', 'pink');
-            }
-          } else if (fullness > a.lastFullness) {
-            a.happy = 1.4;
-            say(it.x, it.y, '💛 ありがとう！', 'pink');
-            burst(it.x, it.y, ['💛', '♥', '✨'], 6);
-          } else if (a.wasReady === false && ready) {
-            a.happy = 1.2;
-            say(it.x, it.y, `${it.animal.product_emoji || '✨'} とれたよ！`, 'happy');
-            burst(it.x, it.y, ['🎉', '✨', '♪'], 5);
-          }
-          a.lastFullness = fullness;
-          a.wasReady = ready;
-        } else if (it.type === 'worker') {
-          const ready = !!it.worker.ready;
-          if (a.wasReady === false && ready) {
-            a.wave = 1.4;
-            say(it.x, it.y, '🎉 できたよ！', 'happy');
-            burst(it.x, it.y, ['✨', '👏'], 4);
-          }
-          a.wasReady = ready;
-        } else if (it.type === 'gather') {
-          const ready = !!it.gather.ready;
-          if (a.wasReady === false && ready) burst(it.x, it.y, ['✨', '💫'], 3);
-          a.wasReady = ready;
-        }
-      });
-    }
-
-    function roundRect(x, y, w, h, r) {
-      ctx.beginPath();
-      ctx.moveTo(x + r, y);
-      ctx.arcTo(x + w, y, x + w, y + h, r);
-      ctx.arcTo(x + w, y + h, x, y + h, r);
-      ctx.arcTo(x, y + h, x, y, r);
-      ctx.arcTo(x, y, x + w, y, r);
-      ctx.closePath();
-    }
-
-    function drawPlayer() {
-      const bob = player.moving ? Math.sin(player.step * 2) * 1.5 : Math.sin(nowMs / 650) * 0.8;
-      const jump = player.cheer > 0 ? Math.abs(Math.sin((0.7 - player.cheer) * 16)) * 9 : 0;
-      ctx.fillStyle = 'rgba(0,0,0,.15)';
-      ctx.beginPath(); ctx.ellipse(player.x, player.y + 18, 16 - jump * 0.2, 6, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.save();
-      ctx.translate(player.x, player.y - bob - jump);
-      const swing = player.moving ? Math.sin(player.step * 2) * 4 : Math.sin(nowMs / 800) * 0.8;
-      ctx.fillStyle = '#2d5b2d';
-      ctx.fillRect(-12 + swing * 0.5, 11, 10, 10);
-      ctx.fillRect(2 - swing * 0.5, 11, 10, 10);
-      ctx.fillStyle = '#5a3a22';
-      ctx.fillRect(-13 + swing * 0.5, 19, 12, 4);
-      ctx.fillRect(1 - swing * 0.5, 19, 12, 4);
-      const wave = player.wave > 0 ? Math.sin(nowMs / 90) * 0.5 + 1.2 : 0;
-      ctx.strokeStyle = '#ffd8b0'; ctx.lineWidth = 7; ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(-12, -1); ctx.lineTo(-17 - swing, 8 - wave * 9);
-      ctx.moveTo(12, -1); ctx.lineTo(17 + swing, 8 + wave * 9);
-      ctx.stroke();
-      ctx.fillStyle = '#4f7cff'; ctx.fillRect(-12, -5, 24, 20);
-      ctx.fillStyle = '#7aa1ff'; ctx.fillRect(-12, -5, 24, 4);
-      ctx.fillStyle = '#ffd8b0';
-      ctx.beginPath(); ctx.arc(0, -16, 12, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#6b3f1d';
-      ctx.beginPath(); ctx.arc(0, -19, 12, Math.PI, Math.PI * 2); ctx.fill();
-      if (player.facing === 'up') {
-        ctx.beginPath(); ctx.arc(0, -16, 12, 0.1, Math.PI - 0.1); ctx.fill();
-      } else if (player.facing === 'left' || player.facing === 'right') {
-        ctx.beginPath(); ctx.arc(player.facing === 'left' ? -5 : 5, -16, 10, Math.PI * 0.5, Math.PI * 1.5); ctx.fill();
-      }
-      if (player.facing !== 'up') {
-        ctx.fillStyle = '#333';
-        if (player.facing === 'down') {
-          if (player.blink > 0) {
-            ctx.fillRect(-6, -17, 4, 1.5); ctx.fillRect(2, -17, 4, 1.5);
-          } else {
-            ctx.fillRect(-5, -17, 2.5, 3); ctx.fillRect(2, -17, 2.5, 3);
-          }
-        } else {
-          const ex = player.facing === 'left' ? -5 : 2;
-          if (player.blink > 0) ctx.fillRect(ex - 1, -17, 4, 1.5);
-          else ctx.fillRect(ex, -17, 2.5, 3);
-        }
-        ctx.strokeStyle = '#a45c4c'; ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.arc(0, -11, player.cheer > 0 ? 3.5 : 2.5, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
-      }
-      ctx.restore();
-    }
-
-    function drawActor(it, a) {
-      const animal = it.type === 'animal';
-      const obj = animal ? it.animal : it.worker;
-      const pos = itemPos(it);
-      ctx.fillStyle = 'rgba(0,0,0,.1)';
-      ctx.beginPath(); ctx.ellipse(it.x + a.ox, it.y + a.oy + 24, 14, 5, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.save();
-      ctx.translate(pos.x, pos.y);
-      if (animal && a.facing < 0) ctx.scale(-1, 1);
-      const breathe = 1 + Math.sin(nowMs / 500 + a.phase) * 0.03;
-      ctx.scale(breathe, breathe);
-      ctx.beginPath(); ctx.arc(0, 0, 28, 0, Math.PI * 2);
-      ctx.fillStyle = animal ? '#fff8dd' : (obj.hired ? '#fff2b0' : '#ffe0e0');
-      ctx.fill();
-      ctx.strokeStyle = selected && selected.id === it.id ? '#ff8a00' : '#bba86a';
-      ctx.lineWidth = selected && selected.id === it.id ? 4 : 2;
-      ctx.stroke();
-      const w = a.wave > 0 ? Math.sin(nowMs / 70) * 7 : Math.sin(nowMs / 400 + a.phase) * 2;
-      ctx.strokeStyle = '#d8b98a'; ctx.lineWidth = 5;
-      ctx.beginPath(); ctx.moveTo(-22, 4); ctx.lineTo(-30, 10 - w);
-      ctx.moveTo(22, 4); ctx.lineTo(30, 10 + w); ctx.stroke();
-      ctx.fillStyle = '#333'; ctx.font = '24px sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText(obj.emoji, 0, 6);
-      ctx.fillStyle = 'rgba(255,255,255,.45)';
-      ctx.beginPath(); ctx.ellipse(-13, -13, 7, 4, -0.5, 0, Math.PI * 2); ctx.fill();
-      ctx.restore();
-      ctx.fillStyle = '#333'; ctx.font = '11px sans-serif'; ctx.textAlign = 'center';
-      const label = animal ? (obj.nickname || obj.name) : obj.name;
-      ctx.fillText(label, pos.x, pos.y + 44);
-      if (animal && obj.ready) {
-        ctx.fillStyle = '#ff9f1a'; ctx.font = 'bold 14px sans-serif';
-        ctx.fillText('!', pos.x + 20, pos.y - 16 + Math.sin(nowMs / 220 + a.phase) * 2);
-      }
-    }
-
-    function drawParticles() {
-      particles.forEach((p) => {
-        ctx.globalAlpha = Math.min(1, p.life / 0.4);
-        ctx.save(); ctx.translate(p.x - view.x, p.y - view.y); ctx.rotate(p.rot);
-        ctx.font = `${p.size}px sans-serif`; ctx.textAlign = 'center';
-        ctx.fillText(p.emoji, 0, 0);
-        ctx.restore();
-      });
-      ctx.globalAlpha = 1; ctx.textAlign = 'left';
-    }
-
-    function drawBubbles() {
-      ctx.font = 'bold 13px sans-serif';
-      bubbles.forEach((b) => {
-        ctx.globalAlpha = Math.min(1, b.life / 0.45);
-        const w = Math.min(220, ctx.measureText(b.text).width + 26);
-        const h = 30;
-        const bx = b.x - view.x, by = b.y - view.y;
-        const x = Math.max(6, Math.min(canvas.width - w - 6, bx - w / 2));
-        const y = Math.max(4, by - h);
-        ctx.fillStyle = b.tone === 'pink' ? '#fff0f5' : b.tone === 'happy' ? '#fff7d6' : '#fff';
-        ctx.strokeStyle = b.tone === 'pink' ? '#ff8fb1' : b.tone === 'happy' ? '#ffb740' : '#b9c9a8';
-        ctx.lineWidth = 2;
-        roundRect(x, y, w, h, 12); ctx.fill(); ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(bx - 5, y + h); ctx.lineTo(bx + 5, y + h); ctx.lineTo(bx, y + h + 8);
-        ctx.closePath(); ctx.fillStyle = ctx.strokeStyle; ctx.fill();
-        ctx.fillStyle = '#33404d'; ctx.textAlign = 'center';
-        ctx.fillText(b.text, x + w / 2, y + 20);
-      });
-      ctx.globalAlpha = 1; ctx.textAlign = 'left';
-    }
-
-    function drawWorld() {
-      ctx.fillStyle = '#b9dfae';
-      ctx.fillRect(0, 0, WORLD.w, WORLD.h);
-      ZONES.forEach((z) => {
-        ctx.fillStyle = z.color;
-        ctx.fillRect(z.x, z.y, z.w, z.h);
-        ctx.strokeStyle = z.border;
-        ctx.lineWidth = 3;
-        ctx.strokeRect(z.x, z.y, z.w, z.h);
-      });
-      // エリアをつなぐ小道
-      ctx.strokeStyle = '#d9c79c'; ctx.lineWidth = 46; ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(360, 395); ctx.lineTo(360, 940);
-      ctx.moveTo(40, 435); ctx.lineTo(1540, 435);
-      ctx.moveTo(1000, 535); ctx.lineTo(1000, 930);
-      ctx.moveTo(1470, 535); ctx.lineTo(1470, 930);
-      ctx.stroke();
-      // 牧場の柵
-      ctx.strokeStyle = '#b98a55'; ctx.lineWidth = 4;
-      ctx.strokeRect(775, 100, 470, 430);
-      ctx.fillStyle = '#a87645';
-      for (let x = 775; x <= 1245; x += 58) {
-        ctx.fillRect(x - 3, 96, 6, 14); ctx.fillRect(x - 3, 520, 6, 14);
-      }
-      for (let y = 158; y <= 500; y += 58) {
-        ctx.fillRect(771, y - 3, 14, 6); ctx.fillRect(1235, y - 3, 14, 6);
-      }
-      // エリア名
-      ctx.font = 'bold 17px sans-serif';
-      ZONES.forEach((z) => {
-        const tw = ctx.measureText(z.name).width;
-        ctx.fillStyle = 'rgba(255,255,255,.8)';
-        roundRect(z.x + 10, z.y + 8, tw + 20, 28, 10); ctx.fill();
-        ctx.fillStyle = '#4b6b3f'; ctx.textAlign = 'left';
-        ctx.fillText(z.name, z.x + 20, z.y + 28);
-      });
-      ctx.globalAlpha = 0.7;
-      ctx.font = '15px sans-serif'; ctx.textAlign = 'center';
-      decor.forEach((d) => ctx.fillText(d.emoji, d.x, d.y));
-      ctx.globalAlpha = 1;
-      // 建てたたてもの
-      scenery.forEach((b, i) => {
-        const spot = BUILDING_SPOTS[i % BUILDING_SPOTS.length];
-        ctx.fillStyle = 'rgba(0,0,0,.12)';
-        ctx.beginPath(); ctx.ellipse(spot[0], spot[1] + 26, 30, 10, 0, 0, Math.PI * 2); ctx.fill();
-        ctx.font = '44px sans-serif'; ctx.textAlign = 'center';
-        ctx.fillText(b.emoji, spot[0], spot[1]);
-        ctx.fillStyle = '#5d6b45'; ctx.font = '12px sans-serif';
-        ctx.fillText(b.name, spot[0], spot[1] + 20);
-      });
-    }
-
-    function drawMiniMap() {
-      const w = 168, h = 94, x = canvas.width - w - 12, y = 12;
-      const sx = w / WORLD.w, sy = h / WORLD.h;
-      ctx.fillStyle = 'rgba(255,255,255,.9)';
-      roundRect(x, y, w, h, 8); ctx.fill();
-      ctx.strokeStyle = '#8fa886'; ctx.lineWidth = 1.5; ctx.stroke();
-      ctx.save(); ctx.translate(x, y);
-      ZONES.forEach((z) => {
-        ctx.fillStyle = z.color;
-        ctx.fillRect(z.x * sx, z.y * sy, z.w * sx, z.h * sy);
-      });
-      ctx.strokeStyle = '#e67e22'; ctx.lineWidth = 2;
-      ctx.strokeRect(view.x * sx, view.y * sy, canvas.width * sx, canvas.height * sy);
-      ctx.fillStyle = '#2f6fd0';
-      ctx.beginPath(); ctx.arc(player.x * sx, player.y * sy, 4, 0, Math.PI * 2); ctx.fill();
-      ctx.restore();
-      ctx.fillStyle = '#556'; ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'left';
-      ctx.fillText('マップ', x + 5, y + 11);
-    }
-
-    function draw() {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.save();
-      ctx.translate(-view.x, -view.y);
-      drawWorld();
-      interactables.forEach((it) => {
-        const a = anim.get(it.id) || { ox: 0, oy: 0, phase: 0 };
-        if (it.type === 'plot') {
-          const p = it.plot;
-          const pulse = p.ready ? (Math.sin(nowMs / 220 + a.phase) * 0.5 + 0.5) : 0;
-          ctx.fillStyle = !p.crop ? '#d8b07a' : p.ready ? `rgb(${155 + pulse * 35}, ${210 + pulse * 20}, ${126 + pulse * 20})` : '#bcdca0';
-          ctx.fillRect(it.x - it.w / 2, it.y - it.h / 2, it.w, it.h);
-          ctx.strokeStyle = selected && selected.id === it.id ? '#ff8a00' : '#8b6a3e';
-          ctx.lineWidth = selected && selected.id === it.id ? 4 : 2;
-          ctx.strokeRect(it.x - it.w / 2, it.y - it.h / 2, it.w, it.h);
-          if (p.crop) {
-            const sway = p.ready ? Math.sin(nowMs / 260 + a.phase) * 3 : Math.sin(nowMs / 700 + a.phase) * 1.5;
-            ctx.save();
-            ctx.translate(it.x + sway, it.y + 2);
-            ctx.font = '24px sans-serif';
-            ctx.textAlign = 'center';
-            ctx.fillStyle = '#3f3a2f';
-            ctx.fillText(p.emoji, 0, 0);
-            ctx.restore();
-          } else {
-            ctx.fillStyle = '#6b5330';
-            ctx.font = '24px sans-serif';
-            ctx.textAlign = 'center';
-            ctx.fillText('＋', it.x, it.y + 4);
-          }
-          ctx.fillStyle = '#3f3a2f';
-          ctx.font = '12px sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText(p.crop ? (p.ready ? '収穫OK' : `${p.remaining}s`) : '空き', it.x, it.y + 28);
-        } else if (it.type === 'gather') {
-          const g = it.gather;
-          const bob = a.oy || 0;
-          ctx.beginPath();
-          ctx.fillStyle = g.locked ? '#c8c8c8' : g.ready ? '#8fd0ff' : '#9ec5de';
-          ctx.arc(it.x, it.y + bob, 34, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = selected && selected.id === it.id ? '#ff8a00' : '#4f88aa';
-          ctx.lineWidth = selected && selected.id === it.id ? 4 : 2;
-          ctx.stroke();
-          if (g.ready && !g.locked) {
-            ctx.strokeStyle = 'rgba(255,255,255,.8)';
-            ctx.lineWidth = 2;
-            ctx.beginPath(); ctx.arc(it.x, it.y + bob, 40 + Math.sin(nowMs / 220 + a.phase) * 2, 0, Math.PI * 2); ctx.stroke();
-          }
-          ctx.fillStyle = '#203040';
-          ctx.font = '26px sans-serif'; ctx.textAlign = 'center'; ctx.fillText(g.locked ? '🔒' : g.emoji, it.x, it.y + 4 + bob);
-          ctx.font = '12px sans-serif'; ctx.fillText(g.name, it.x, it.y + 52 + bob);
-        } else if (it.type === 'animal' || it.type === 'worker') {
-          drawActor(it, a);
-        }
-      });
-
-      // target marker
-      if (player.moving) {
-        ctx.strokeStyle = 'rgba(255,120,0,.8)';
-        ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(player.tx, player.ty, 10, 0, Math.PI * 2); ctx.stroke();
-      }
-
-      // player
-      drawPlayer();
-      ctx.textAlign = 'left';
-      ctx.restore();
-      // 画面側に固定する演出
-      drawParticles();
-      drawBubbles();
-      drawMiniMap();
-    }
-
-    function update(dt) {
-      nowMs += dt * 1000;
-      player.step += (player.moving ? 10 : 2) * dt;
-      player.blinkAt -= dt;
-      if (player.blinkAt <= 0) { player.blink = 0.12; player.blinkAt = 2 + Math.random() * 3; }
-      if (player.blink > 0) player.blink -= dt;
-      if (player.cheer > 0) player.cheer -= dt;
-      if (player.wave > 0) player.wave -= dt;
-      if (keys.size) {
-        let kx = 0, ky = 0;
-        keys.forEach((k) => { kx += keyDirs[k][0]; ky += keyDirs[k][1]; });
-        const len = Math.hypot(kx, ky) || 1;
-        player.tx = player.x + kx / len * 120;
-        player.ty = player.y + ky / len * 120;
-        keyWalking = true;
-      } else if (keyWalking) {
-        player.tx = player.x; player.ty = player.y;
-        keyWalking = false;
-      }
-      const dx = player.tx - player.x;
-      const dy = player.ty - player.y;
-      const d = Math.hypot(dx, dy);
-      if (d > 2) {
-        player.moving = true;
-        const step = Math.min(d, player.speed * dt);
-        player.x += dx / d * step;
-        player.y += dy / d * step;
-        player.facing = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
-      } else {
-        player.moving = false;
-      }
-
-      // カメラが主人公を追いかける
-      const targetViewX = Math.max(0, Math.min(WORLD.w - canvas.width, player.x - canvas.width / 2));
-      const targetViewY = Math.max(0, Math.min(WORLD.h - canvas.height, player.y - canvas.height / 2));
-      const follow = Math.min(1, dt * 6);
-      view.x += (targetViewX - view.x) * follow;
-      view.y += (targetViewY - view.y) * follow;
-
-      interactables.forEach((it) => {
-        const a = anim.get(it.id);
-        if (!a) return;
-        if (a.happy > 0) a.happy -= dt;
-        if (a.wave > 0) a.wave -= dt;
-        a.blinkAt -= dt;
-        if (a.blinkAt <= 0) { a.blink = 0.12; a.blinkAt = 1.8 + Math.random() * 3; }
-        if (a.blink > 0) a.blink -= dt;
-        const pos = itemPos(it);
-        const isActor = it.type === 'animal' || it.type === 'worker';
-        if (isActor && !player.moving && dist(player, pos) < it.r + 32 && nowMs > a.greetAt) {
-          a.greetAt = nowMs + 15000 + Math.random() * 8000;
-          a.wave = 1.5;
-          player.wave = 0.8;
-          const lines = it.type === 'animal'
-            ? (PERSONALITY_LINES[it.animal?.personality] || PERSONALITY_LINES.genki)
-            : (it.worker?.ready ? ['これ もっていってね！', 'やった！ できたよ'] : ['こんにちは！', 'がんばってるよ', 'おつかれさま！']);
-          say(pos.x, pos.y, lines[Math.floor(Math.random() * lines.length)], it.type === 'animal' ? 'pink' : 'white');
-        }
-        if (it.type === 'animal') {
-          a.nextDir -= dt;
-          if (a.nextDir <= 0) {
-            a.vx = (Math.random() - 0.5) * 26;
-            a.vy = (Math.random() - 0.5) * 18;
-            a.nextDir = 1.2 + Math.random() * 2.2;
-          }
-          const bond = Number(it.animal?.bond || 0);
-          const px = player.x - it.x;
-          const py = player.y - it.y;
-          const pd = Math.hypot(px, py);
-          if (bond >= 6 && pd > 56 && pd < 170) {
-            a.vx += px / pd * 22 * dt;
-            a.vy += py / pd * 16 * dt;
-          }
-          a.vx = Math.max(-32, Math.min(32, a.vx));
-          a.vy = Math.max(-24, Math.min(24, a.vy));
-          if (Math.abs(a.vx) > 3) a.facing = a.vx > 0 ? 1 : -1;
-          a.ox += a.vx * dt;
-          a.oy += a.vy * dt;
-          const limit = 18 + Math.min(40, bond * 2);
-          a.ox = Math.max(-limit, Math.min(limit, a.ox));
-          a.oy = Math.max(-limit, Math.min(limit, a.oy));
-          if (Math.abs(a.ox) >= limit) a.vx *= -0.8;
-          if (Math.abs(a.oy) >= limit) a.vy *= -0.8;
-        } else if (it.type === 'worker') {
-          a.ox = Math.sin(nowMs / 900 + a.phase) * 3;
-          a.oy = Math.sin(nowMs / 700 + a.phase) * 2;
-        } else if (it.type === 'gather') {
-          a.oy = (it.gather && it.gather.ready) ? Math.sin(nowMs / 280 + a.phase) * 3 : 0;
-        }
-      });
-
-      for (let i = bubbles.length - 1; i >= 0; i--) {
-        bubbles[i].life -= dt;
-        bubbles[i].y -= dt * 9;
-        if (bubbles[i].life <= 0) bubbles.splice(i, 1);
-      }
-      for (let i = particles.length - 1; i >= 0; i--) {
-        const p = particles[i];
-        p.life -= dt;
-        p.vy += 45 * dt;
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
-        p.rot += p.spin * dt;
-        if (p.life <= 0) particles.splice(i, 1);
-      }
-
-      if (selected) {
-        const item = interactables.find(it => it.id === selected.id);
-        if (item && dist(player, itemPos(item)) < item.r + 28) showPanel(item);
-      }
-    }
-
-    function loop(ts) {
-      if (!lastTs) lastTs = ts;
-      const dt = Math.min(0.05, (ts - lastTs) / 1000);
-      lastTs = ts;
-      update(dt);
-      draw();
-      raf = requestAnimationFrame(loop);
-    }
-
-    let pointerDown = false;
-    function pickHit(pos) {
-      return interactables.find(it => {
-        if (it.type === 'plot') return pos.x >= it.x - it.w / 2 && pos.x <= it.x + it.w / 2 && pos.y >= it.y - it.h / 2 && pos.y <= it.y + it.h / 2;
-        return dist(pos, itemPos(it)) < it.r;
-      });
-    }
-    function pointTo(rawPos) {
-      const pos = clampToWorld(rawPos);
-      player.tx = pos.x; player.ty = pos.y;
-      const hit = pickHit(pos);
-      if (hit) {
-        selected = hit;
-        if (dist(player, itemPos(hit)) < hit.r + 28) showPanel(hit);
-        else hidePanel();
-      } else {
-        selected = null;
-        hidePanel();
-      }
-    }
-    canvas.addEventListener('pointerdown', (evt) => {
-      pointerDown = true;
-      canvas.setPointerCapture(evt.pointerId);
-      pointTo(toWorldPos(evt));
-    });
-    canvas.addEventListener('pointermove', (evt) => {
-      if (!pointerDown) return;
-      const pos = clampToWorld(toWorldPos(evt));
-      player.tx = pos.x; player.ty = pos.y;
-    });
-    canvas.addEventListener('pointerup', () => { pointerDown = false; });
-    canvas.addEventListener('pointerleave', () => { pointerDown = false; });
-    window.addEventListener('keydown', (evt) => {
-      if (state.view !== 'farm') return;
-      if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
-      const key = evt.key.length === 1 ? evt.key.toLowerCase() : evt.key;
-      if (keyDirs[key]) { keys.add(key); evt.preventDefault(); }
-    });
-    window.addEventListener('keyup', (evt) => {
-      const key = evt.key.length === 1 ? evt.key.toLowerCase() : evt.key;
-      keys.delete(key);
-    });
-
-    function ensureLoop() {
-      if (!raf) raf = requestAnimationFrame(loop);
-    }
-
-    function updateFromFarm(data) {
-      buildInteractables(data);
-      ensureLoop();
-      draw();
-    }
-
-    function getSelectedPlot() {
-      if (!selected || selected.type !== 'plot') return null;
-      return selected.plot ? selected.plot.index : null;
-    }
-
-    function reactToAction(path, payload, result, before) {
-      const labels = {
-        '/api/farm/plant': ['🌱 うえたよ！', '🌱'],
-        '/api/farm/harvest': ['とれたよ！', '✨'],
-        '/api/farm/gather': ['あつめたよ！', '💪'],
-        '/api/farm/collect-animal': ['とれたよ！', '🎉'],
-        '/api/farm/feed-animal': ['たべるよ〜', '🍽️'],
-        '/api/farm/buy-animal': ['あそぼ！', '🐾'],
-        '/api/farm/collect-worker': ['おつかれさま！', '👏'],
-        '/api/farm/hire-worker': ['よろしくね！', '🤝'],
-        '/api/farm/buy-building': ['できたよ！', '🏠'],
-        '/api/farm/expand': ['ひろがった！', '🌻'],
-        '/api/farm/convert-feed': ['飼料にしたよ', '🌾'],
-        '/api/farm/eat': ['おいしい！', '😋'],
-        '/api/farm/tool-action': ['やった！', '🔧'],
-      };
-      let [text, emoji] = labels[path] || ['よし！', '✨'];
-      if (path === '/api/farm/harvest' && before) {
-        const plot = (before.plots || []).find(p => p.index === payload.plot);
-        if (plot && plot.emoji) text = `${plot.emoji} とれたよ！`;
-      } else if (path === '/api/farm/collect-animal' && before) {
-        const a = (before.animals || []).find(x => x.id === payload.animal_id);
-        if (a) text = `${a.product_emoji || '✨'} とれたよ！`;
-      } else if (path === '/api/farm/gather' && before) {
-        const g = (before.gathers || []).find(x => x.key === payload.spot);
-        if (g) text = `${g.emoji} あつめたよ！`;
-      }
-      say(player.x, player.y - 34, `${emoji} ${text}`, 'happy');
-      player.cheer = 0.7;
-      burst(player.x, player.y - 20, ['✨', '💫', '♪'], 5);
-
-      const targetId = path === '/api/farm/plant' || path === '/api/farm/harvest' ? `plot-${payload.plot}`
-        : path === '/api/farm/gather' ? `gather-${payload.spot}`
-        : path === '/api/farm/feed-animal' || path === '/api/farm/collect-animal' ? `animal-${payload.animal_id}`
-        : null;
-      const it = targetId && interactables.find(x => x.id === targetId);
-      if (it) {
-        const pos = itemPos(it);
-        if (path === '/api/farm/plant') burst(pos.x, pos.y, ['🌱', '✨'], 4);
-        if (path === '/api/farm/harvest') burst(pos.x, pos.y, ['🍃', '✨'], 5);
-        if (path === '/api/farm/gather') burst(pos.x, pos.y, ['💨', '✨'], 5);
-        if (path === '/api/farm/collect-animal') {
-          say(pos.x, pos.y, `${it.animal.product_emoji || '🥚'} どうぞ！`, 'pink');
-          const st = anim.get(targetId);
-          if (st) st.happy = 1.2;
-        }
-      }
-    }
-
-    function onEnter() {
-      say(player.x, player.y - 34, '🏡 ただいま！', 'happy');
-      burst(player.x, player.y - 20, ['✨', '🍀'], 4);
-      ensureLoop();
-    }
-
-    return { updateFromFarm, hidePanel, getSelectedPlot, reactToAction, onEnter };
-  })();
+  }
+  let farmGame;
+  try { farmGame = createFarmGame({ $, el, state, farmPost, resLabel }); }
+  catch (error) { console.error('牧場の 3D 初期化に失敗', error); farmGame = webglFallback('farm'); }
 
   // ---------------- 農場ゲーム ----------------
+  const HOUSE_INFO = {
+    home: {
+      emoji: '🏡', name: 'わたしの おうち', subtitle: 'ランプの 光が やさしい お部屋',
+      note: '窓の そとでは 牧場の 風の 音が しています。',
+    },
+    taro: {
+      emoji: '🌿', name: 'たろうさんの いえ', subtitle: '畑の 話で いっぱいの お部屋',
+      note: '机の 上に 野菜の 絵日記が 置いてあります。ポイントで 石炭や 鉄を 買えます。',
+    },
+    hana: {
+      emoji: '🌸', name: 'はなさんの いえ', subtitle: 'お花と ミルクの かおりが する お部屋',
+      note: 'どうぶつの 写真が たくさん 飾られています。',
+    },
+  };
+  let currentHouseKey = 'home';
+  let roomScene;
+  try { roomScene = createRoomScene({ canvas: $('house-canvas'), overlay: $('house-overlay'), state }); }
+  catch (error) { console.error('お部屋の 3D 初期化に失敗', error); roomScene = webglFallback('house'); }
+
+  function renderHouseShop() {
+    const panel = $('house-shop');
+    const root = $('house-shop-items');
+    if (!panel || !root) return;
+    const isTaro = currentHouseKey === 'taro';
+    panel.classList.toggle('hidden', !isTaro);
+    const shopButton = $('house-shop-btn');
+    if (shopButton) shopButton.classList.toggle('hidden', !isTaro);
+    if (!isTaro) return;
+    if (!state.farm && state.account) {
+      if (state.houseShopLoading) return;
+      state.houseShopLoading = true;
+      loadFarm().then(() => {
+        state.houseShopLoading = false;
+        if (state.view === 'house' && currentHouseKey === 'taro') renderHouseShop();
+      });
+      return;
+    }
+    root.innerHTML = '';
+    const offers = (state.farm && state.farm.catalog && state.farm.catalog.shop) || [];
+    if (!offers.length) {
+      root.appendChild(el('div', 'hint', 'お店は 準備中です'));
+      return;
+    }
+    offers.forEach((offer) => {
+      const card = el('div', 'house-shop-card');
+      card.appendChild(el('div', 'title', `${offer.emoji} ${offer.name} ×${offer.amount}`));
+      card.appendChild(el('div', 'desc', offer.description));
+      const row = el('div', 'shop-row');
+      const label = el('label', '', 'かう数');
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.min = '1';
+      input.max = '9';
+      input.value = '1';
+      label.appendChild(input);
+      const button = el('button', 'small-btn sub');
+      button.type = 'button';
+      const readCount = () => Math.max(1, Math.min(9, Number(input.value) || 1));
+      const refreshButton = () => {
+        const count = readCount();
+        const price = Number(offer.cost?.points || 0) * count;
+        button.textContent = `買う（${price}pt → ${resLabel(offer.resource)}+${offer.amount * count}）`;
+        button.disabled = !state.account || (state.account.wallet || 0) < price;
+      };
+      input.addEventListener('input', refreshButton);
+      button.addEventListener('click', async () => {
+        if (!state.account) return;
+        const result = await farmPost('/api/farm/shop/buy', {
+          account_id: state.account.id, resource: offer.key, amount: readCount(),
+        });
+        if (result && result.event && result.event.message) houseSay(result.event.message);
+        updateHouseView();
+      });
+      refreshButton();
+      row.appendChild(label);
+      row.appendChild(button);
+      card.appendChild(row);
+      root.appendChild(card);
+    });
+  }
+
+  function updateHouseView() {
+    const info = HOUSE_INFO[currentHouseKey] || HOUSE_INFO.home;
+    $('house-title').textContent = `${info.emoji} ${info.name}`;
+    $('house-subtitle').textContent = info.subtitle;
+    $('house-note').textContent = info.note;
+    $('house-owner').textContent = state.account ? `${state.account.nickname} の おへや` : 'おへや';
+    $('house-scene').dataset.owner = currentHouseKey;
+    renderHouseShop();
+    roomScene.render(currentHouseKey, (state.farm && state.farm.inventory) || {});
+    const storage = $('house-storage');
+    storage.innerHTML = '';
+    const entries = Object.entries((state.farm && state.farm.inventory) || {})
+      .filter(([, value]) => Number(value) > 0);
+    if (!entries.length) {
+      storage.appendChild(el('span', 'house-storage-empty', 'まだ もちものは ないよ'));
+    } else {
+      entries.forEach(([key, value]) => storage.appendChild(el('span', 'house-item', `${resLabel(key)} ×${value}`)));
+    }
+  }
+
+  function houseSay(text) {
+    roomScene.say(text);
+  }
+
+  function openHouse(key) {
+    currentHouseKey = HOUSE_INFO[key] ? key : 'home';
+    if (currentHouseKey === 'taro' && state.account) {
+      // 古い牧場データのままだと 売店が 準備中に 見えるので 最新を 取得する
+      loadFarm().finally(() => setView('house'));
+      return;
+    }
+    setView('house');
+  }
+
   function setView(view) {
     state.view = view;
     $('drill-view').classList.toggle('hidden', view !== 'drill');
     $('farm-view').classList.toggle('hidden', view !== 'farm');
+    $('house-view').classList.toggle('hidden', view !== 'house');
     $('mode-drill').classList.toggle('selected', view === 'drill');
     $('mode-farm').classList.toggle('selected', view === 'farm');
     if (state.farmTimer) {
       clearInterval(state.farmTimer);
       state.farmTimer = null;
     }
+    if (view !== 'house') roomScene.onLeave();
     if (view === 'farm') {
       farmGame.onEnter();
       loadFarm();
       state.farmTimer = setInterval(() => {
         if (state.view === 'farm') loadFarm(true);
       }, 3000);
+    }
+    if (view === 'house') {
+      updateHouseView();
+      roomScene.onEnter();
+      houseSay('ただいま… ほっとするね');
     }
   }
 
@@ -1293,15 +658,22 @@
     const animals = data.animals.map((a) => `${a.id}:${a.ready ? 1 : 0}:${a.fullness || 0}`).join('|');
     const buildings = data.buildings.map((b) => `${b.key}:${b.count}`).join('|');
     const tools = (data.tools || []).map((t) => `${t.key}:${t.owned ? 1 : 0}`).join('|');
+    const blueprints = (data.blueprints || []).map((b) => `${b.key}:${b.owned ? 1 : 0}`).join('|');
     const gathers = (data.gathers || []).map((g) => `${g.key}:${g.ready ? 1 : 0}:${g.locked ? 1 : 0}`).join('|');
     const workers = (data.workers || []).map((w) => `${w.key}:${w.hired ? 1 : 0}:${w.ready ? 1 : 0}`).join('|');
     const inventory = Object.entries(data.inventory || {}).map(([k, v]) => `${k}:${v}`).join('|');
     return [data.farm.unlocked_plots, data.farm.exp, data.account.wallet,
-      data.expansion_cost, plots, animals, buildings, tools, gathers, workers, inventory].join('#');
+      data.expansion_cost, plots, animals, buildings, tools, blueprints,
+      data.workshop_built ? 1 : 0, gathers, workers, inventory].join('#');
   }
 
   // 生育中だけ表示を書き換え、ボタンの作り直しでクリックが消えないようにする
   function updateFarmDynamic(data) {
+    updateHud(data);
+    const hunger = Number(data.farm.hunger || 0);
+    $('hunger-text').textContent = `${hunger}%`;
+    $('hunger-bar-fill').style.width = `${Math.min(100, hunger)}%`;
+    $('hunger-bar-fill').style.background = hunger >= 90 ? '#e74c3c' : hunger >= 70 ? '#f39c12' : '#4caf50';
     data.plots.forEach((plot) => {
       if (!plot.unlocked || !plot.crop || plot.ready) return;
       const cell = document.querySelector(`.plot[data-plot="${plot.index}"]`);
@@ -1358,15 +730,27 @@
 
   function showFarmMessage(text) {
     const box = $('farm-message');
+    const toast = $('game-toast');
     if (!text) {
       box.classList.add('hidden');
       box.textContent = '';
+      if (toast) toast.classList.add('hidden');
       return;
     }
     box.textContent = text;
     box.classList.remove('hidden');
+    if (toast) {
+      toast.textContent = text;
+      toast.classList.remove('hidden');
+      toast.style.animation = 'none';
+      void toast.offsetWidth;
+      toast.style.animation = '';
+    }
     clearTimeout(showFarmMessage._timer);
-    showFarmMessage._timer = setTimeout(() => box.classList.add('hidden'), 5000);
+    showFarmMessage._timer = setTimeout(() => {
+      box.classList.add('hidden');
+      if (toast) toast.classList.add('hidden');
+    }, 5000);
   }
 
   async function farmPost(path, payload) {
@@ -1382,8 +766,10 @@
       renderFarm(data);
       farmGame.reactToAction(path, payload, data, before);
       if (data.event && data.event.message) showFarmMessage(`🎉 ${data.event.message}`);
+      return data;
     } catch (error) {
       alert(error.message);
+      return null;
     }
   }
 
@@ -1394,10 +780,31 @@
     container.appendChild(box);
   }
 
+  function setHud(id, text) {
+    const chip = $(id);
+    if (!chip) return;
+    if (chip.textContent === text) return;
+    chip.textContent = text;
+    chip.classList.remove('pop');
+    void chip.offsetWidth;
+    chip.classList.add('pop');
+  }
+
+  function updateHud(data) {
+    const farm = data.farm;
+    const hunger = Number(farm.hunger || 0);
+    setHud('hud-wallet', `💰 ${data.account.wallet}`);
+    setHud('hud-level', `⭐ Lv.${farm.level}`);
+    setHud('hud-hunger', `🍚 ${hunger}%`);
+    setHud('hud-exp', `✦ ${farm.exp % 100}/100`);
+    $('hud-hunger').classList.toggle('alert', hunger >= 70);
+  }
+
   function renderFarm(data) {
     if (!data) return;
     const farm = data.farm;
     const accountId = state.account.id;
+    updateHud(data);
 
     const status = $('farm-status');
     status.innerHTML = '';
@@ -1615,6 +1022,109 @@
       Object.entries(cost || {}).forEach(([k, v]) => { if (k !== 'points') parts.push(`${resLabel(k)}${v}`); });
       return parts.join(' + ');
     };
+    const missingCost = (cost) => {
+      const own = data.inventory || {};
+      const lack = [];
+      if ((cost?.points || 0) > (data.account.wallet || 0)) {
+        lack.push(`pt ${data.account.wallet || 0}/${cost.points}`);
+      }
+      Object.entries(cost || {}).forEach(([k, v]) => {
+        if (k === 'points') return;
+        const have = own[k] || 0;
+        if (have < v) lack.push(`${resLabel(k)} ${have}/${v}`);
+      });
+      return lack;
+    };
+    const runToolAction = (action) => {
+      if (action === 'water_crop') {
+        const plot = farmGame.getSelectedPlot();
+        if (plot === null || plot === undefined) {
+          alert('畑マップで 水やりしたい畑を 選んでください');
+          return;
+        }
+        farmPost('/api/farm/tool-action', { account_id: accountId, action, plot });
+        return;
+      }
+      farmPost('/api/farm/tool-action', { account_id: accountId, action });
+    };
+
+    function renderGameToolbar() {
+      const bar = $('game-toolbar');
+      if (!bar) return;
+      bar.innerHTML = '';
+      const ownedTools = [...(data.tools || []), ...(data.blueprints || [])].filter(t => t.owned);
+      if (!ownedTools.length) {
+        bar.appendChild(el('div', 'hint', 'まだ どうぐが ありません'));
+        return;
+      }
+      ownedTools.forEach((tool) => {
+        (tool.unlocks || []).forEach((action) => {
+          if (action === 'mine_coal' || action === 'mine_iron') return;
+          const label = action === 'water_crop' ? '🚿 水やり'
+            : action === 'chop_bonus' ? '🪓 木材+4'
+            : action === 'craft_bundle' ? '⚙️ 鉄に加工'
+            : action === 'chop_many' ? '🪓 まとめ切り'
+            : action === 'water_all' ? '🚿 一斉水やり'
+            : action === 'mine_deep' ? '🌀 深部採掘'
+            : tool.unlock_label || action;
+          const btn = el('button', 'tool-btn');
+          btn.type = 'button';
+          btn.appendChild(el('span', '', label));
+          btn.appendChild(el('span', 'tool-key', tool.name));
+          btn.addEventListener('click', () => runToolAction(action));
+          bar.appendChild(btn);
+        });
+      });
+    }
+
+    function renderWorkshop() {
+      const root = $('farm-workshop');
+      if (!root) return;
+      root.innerHTML = '';
+      const built = !!data.workshop_built;
+      const shop = (data.catalog.buildings || []).find(b => b.key === 'workshop');
+      const head = el('div', 'workshop-head');
+      head.appendChild(el('div', 'workshop-title', `🔧 工房ステータス: ${built ? '完成！' : 'まだ建っていません'}`));
+      head.appendChild(el('div', 'workshop-status', built
+        ? '開発レシピが すべて 使えるようになりました'
+        : `建設に必要: ${shop ? fmtCost(shop.cost) : '250pt / 資材'}`));
+      if (!built && shop) {
+        const buildBtn = el('button', 'small-btn sub');
+        buildBtn.type = 'button';
+        const lack = missingCost(shop.cost);
+        buildBtn.textContent = lack.length ? `工房を建てる（不足: ${lack.join(' / ')}）` : `工房を建てる（${fmtCost(shop.cost)}）`;
+        buildBtn.disabled = lack.length > 0;
+        buildBtn.addEventListener('click', () => farmPost('/api/farm/buy-building', {
+          account_id: accountId, building: 'workshop',
+        }));
+        head.appendChild(buildBtn);
+      }
+      root.appendChild(head);
+
+      const grid = el('div', 'recipe-grid');
+      (data.blueprints || []).forEach((bp) => {
+        const card = el('div', 'recipe-card' + (bp.owned ? ' owned' : ''));
+        card.appendChild(el('div', 'title', `${bp.emoji} ${bp.name}${bp.owned ? ' ✅' : ''}`));
+        card.appendChild(el('div', 'desc', bp.description));
+        card.appendChild(el('div', 'meta', `できること: ${bp.unlock_label || '—'}`));
+        card.appendChild(el('div', 'meta', `前提: ${bp.prereq_name || '—'}${bp.prereq_met ? ' クリア' : ' 未取得'}`));
+        const lack = missingCost(bp.cost);
+        card.appendChild(el('div', 'need', bp.owned ? '開発済み' : lack.length ? `不足: ${lack.join(' / ')}` : `資材OK（${fmtCost(bp.cost)}）`));
+        const btn = el('button', 'small-btn' + (!bp.owned && built && bp.prereq_met && !lack.length ? ' sub' : ''));
+        btn.type = 'button';
+        btn.disabled = bp.owned || !built || !bp.prereq_met || lack.length > 0;
+        btn.textContent = bp.owned ? '開発済み' : !built ? '工房が必要'
+          : !bp.prereq_met ? `${bp.prereq_name} が必要`
+          : lack.length ? '資材が足りません'
+          : `開発する（${fmtCost(bp.cost)}）`;
+        btn.addEventListener('click', () => farmPost('/api/farm/develop-tool', {
+          account_id: accountId, tool: bp.key,
+        }));
+        card.appendChild(btn);
+        grid.appendChild(card);
+      });
+      root.appendChild(grid);
+    }
     const metWorkers = data.workers || [];
     if (!metWorkers.length) {
       workers.appendChild(el('div', 'hint', 'まだ 出会った人はいません。ドリルで 学習すると 出会えることがあります。'));
@@ -1714,6 +1224,8 @@
       card.appendChild(button);
       buildings.appendChild(card);
     });
+    renderGameToolbar();
+    renderWorkshop();
     state.farmSignature = farmSignature(data);
     farmGame.updateFromFarm(data);
   }
@@ -1773,6 +1285,58 @@
   $('go-study-room').addEventListener('click', () => setView('drill'));
   $('go-farm-room').addEventListener('click', () => setView('farm'));
   $('farm-refresh').addEventListener('click', () => loadFarm());
+
+  const AREA_NAMES = {
+    field: '🌾 畑エリア', pasture: '🐄 どうぶつの牧場', village: '🏠 働き手のむら',
+    forest: '🌲 もりと こうみゃく', plaza: '🌻 ひろば', workshop: '🔧 道具工房',
+  };
+  function focusWorkshop() {
+    farmGame.travelTo('workshop');
+    const panel = $('farm-workshop');
+    if (panel) {
+      panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      panel.classList.add('spotlight');
+      setTimeout(() => panel.classList.remove('spotlight'), 1600);
+    }
+  }
+  farmGame.setAreaListener((area) => {
+    const label = $('game-area-name');
+    if (label) label.textContent = AREA_NAMES[area] || AREA_NAMES.field;
+    document.querySelectorAll('.area-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.area === area);
+    });
+  });
+  farmGame.setWorkshopListener(focusWorkshop);
+  farmGame.setHouseListener(openHouse);
+  document.querySelectorAll('.area-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const area = btn.dataset.area;
+      if (area === 'workshop') focusWorkshop();
+      else farmGame.travelTo(area);
+    });
+  });
+
+  $('house-back').addEventListener('click', () => setView('farm'));
+  document.querySelectorAll('[data-house-action]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const action = btn.dataset.houseAction;
+      if (action === 'rest') {
+        roomScene.rest();
+      } else if (action === 'pet') {
+        roomScene.petCat();
+      } else if (action === 'storage') {
+        $('house-storage').classList.toggle('hidden');
+        houseSay('もちもの を みてみよう');
+      } else if (action === 'shop') {
+        const panel = $('house-shop');
+        if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        houseSay('ポイントで 石炭や 鉄を 買えるよ');
+      } else if (action === 'farm') {
+        setView('farm');
+      }
+    });
+  });
+
   $('farm-expand').addEventListener('click', () => {
     farmPost('/api/farm/expand', { account_id: state.account.id });
   });

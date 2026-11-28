@@ -124,6 +124,12 @@ class FarmEatRequest(BaseModel):
     amount: int = Field(default=1, ge=1, le=99)
 
 
+class FarmShopBuyRequest(BaseModel):
+    account_id: int
+    resource: str
+    amount: int = Field(default=1, ge=1, le=99)
+
+
 class AnswerResponse(BaseModel):
     correct: bool
     correct_answer: str
