@@ -114,6 +114,12 @@ TOOL_BLUEPRINTS: Dict[str, Dict[str, Any]] = {
         "unlocks": ["mine_deep"], "unlock_label": "深部採掘（鉄＋石炭）",
         "description": "工房の 力を 込めたドリル。地下の 資源を まとめて 掘り出す。",
     },
+    "boat": {
+        "name": "ボート", "emoji": "🛶", "grade": 3, "prereq": None,
+        "cost": {"points": 180, "wood": 25, "stone": 10},
+        "unlocks": ["ride_boat"], "unlock_label": "湖に船で入れる",
+        "description": "工房で 作った 小さなボート。湖の上を 移動できるようになる。",
+    },
 }
 
 # 働き手候補: 学習イベントで出会い、牧場で雇用できる
