@@ -259,6 +259,11 @@ footer a { color: var(--blue); }
 .mission-card .small-btn { margin-top: 8px; }
 
 .encounter-note { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: #fff4cc; color: #7a5600; font-size: 13px; font-weight: 700; }
+.skill-note { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: #eaf2ff; color: #3c5f9e; font-size: 13px; font-weight: 700; }
+.skill-card { border-color: #bfd4ef; background: #f7fbff; }
+.skill-card .title { color: #3c5f9e; }
+.skill-card .mini-bar.skill-bar { height: 8px; background: #dbe6f5; border-radius: 999px; margin-top: 8px; overflow: hidden; }
+.skill-card .mini-bar.skill-bar > div { height: 100%; border-radius: 999px; }
 
 .room-actions { margin: 12px 0 16px; }
 .room-actions .big-btn { width: 100%; }

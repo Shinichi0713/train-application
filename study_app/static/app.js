@@ -1,5 +1,5 @@
-import { createFarmGame } from './farm3d.js?v=3d3';
-import { createRoomScene } from './room3d.js?v=3d3';
+import { createFarmGame } from './farm3d.js?v=3d4';
+import { createRoomScene } from './room3d.js?v=3d4';
 
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -254,6 +254,14 @@ import { createRoomScene } from './room3d.js?v=3d3';
       note.textContent = `${result.explanation}　／　+${result.earned} pt（合計 ${result.account.total_points} pt）`;
       feedback.appendChild(headline);
       feedback.appendChild(note);
+      if (result.skill_gain) {
+        const gain = result.skill_gain;
+        const skillBox = el('div', 'skill-note');
+        skillBox.textContent = gain.leveled_up
+          ? `📈 ${gain.name} スキル レベルアップ！ Lv.${gain.before_level} → Lv.${gain.after_level}（${gain.title}）工房の設計図を チェック！`
+          : `📈 ${gain.name} スキル +${gain.gained}（Lv.${gain.after_level}）`;
+        feedback.appendChild(skillBox);
+      }
       if (result.encounters && result.encounters.length) {
         result.encounters.forEach((enc) => {
           const box = document.createElement('div');
@@ -662,9 +670,10 @@ import { createRoomScene } from './room3d.js?v=3d3';
     const gathers = (data.gathers || []).map((g) => `${g.key}:${g.ready ? 1 : 0}:${g.locked ? 1 : 0}`).join('|');
     const workers = (data.workers || []).map((w) => `${w.key}:${w.hired ? 1 : 0}:${w.ready ? 1 : 0}`).join('|');
     const inventory = Object.entries(data.inventory || {}).map(([k, v]) => `${k}:${v}`).join('|');
+    const skills = Object.values(data.skills || {}).map((s) => `${s.key}:${s.level}:${s.xp}`).join('|');
     return [data.farm.unlocked_plots, data.farm.exp, data.account.wallet,
       data.expansion_cost, plots, animals, buildings, tools, blueprints,
-      data.workshop_built ? 1 : 0, gathers, workers, inventory].join('#');
+      data.workshop_built ? 1 : 0, gathers, workers, inventory, skills].join('#');
   }
 
   // 生育中だけ表示を書き換え、ボタンの作り直しでクリックが消えないようにする
@@ -797,7 +806,34 @@ import { createRoomScene } from './room3d.js?v=3d3';
     setHud('hud-level', `⭐ Lv.${farm.level}`);
     setHud('hud-hunger', `🍚 ${hunger}%`);
     setHud('hud-exp', `✦ ${farm.exp % 100}/100`);
+    const mathSkill = (data.skills || {}).math;
+    const japaneseSkill = (data.skills || {}).japanese;
+    if (mathSkill) setHud('hud-math-skill', `📐 Lv.${mathSkill.level}`);
+    if (japaneseSkill) setHud('hud-japanese-skill', `📖 Lv.${japaneseSkill.level}`);
     $('hud-hunger').classList.toggle('alert', hunger >= 70);
+  }
+
+  function renderSkillStatus(data) {
+    const root = $('farm-skills');
+    if (!root) return;
+    root.innerHTML = '';
+    (data.catalog.skills || []).forEach((meta) => {
+      const skill = (data.skills || {})[meta.key];
+      if (!skill) return;
+      const card = el('div', 'farm-card skill-card');
+      card.appendChild(el('div', 'title', `${skill.emoji} ${skill.name} Lv.${skill.level}（${skill.title}）`));
+      card.appendChild(el('div', 'desc', skill.description));
+      const bar = el('div', 'mini-bar skill-bar');
+      const fill = el('div');
+      fill.style.width = `${Math.round((skill.level_progress / skill.xp_per_level) * 100)}%`;
+      fill.style.background = meta.key === 'math' ? '#4f8fe0' : '#e0839b';
+      bar.appendChild(fill);
+      card.appendChild(bar);
+      card.appendChild(el('div', 'meta', skill.next_level
+        ? `XP ${skill.level_progress}/${skill.xp_per_level} ・ Lv.${skill.next_level} まで あと ${skill.xp_to_next}`
+        : `XP ${skill.xp} ・  最大レベル！`));
+      root.appendChild(card);
+    });
   }
 
   function renderFarm(data) {
@@ -817,6 +853,8 @@ import { createRoomScene } from './room3d.js?v=3d3';
     $('hunger-text').textContent = `${hunger}%`;
     $('hunger-bar-fill').style.width = `${Math.min(100, hunger)}%`;
     $('hunger-bar-fill').style.background = hunger >= 90 ? '#e74c3c' : hunger >= 70 ? '#f39c12' : '#4caf50';
+
+    renderSkillStatus(data);
 
     const inventory = $('farm-inventory');
     inventory.innerHTML = '';
@@ -1059,13 +1097,15 @@ import { createRoomScene } from './room3d.js?v=3d3';
       }
       ownedTools.forEach((tool) => {
         (tool.unlocks || []).forEach((action) => {
-          if (action === 'mine_coal' || action === 'mine_iron') return;
+          if (action === 'mine_coal' || action === 'mine_iron' || action === 'ride_boat') return;
           const label = action === 'water_crop' ? '🚿 水やり'
             : action === 'chop_bonus' ? '🪓 木材+4'
             : action === 'craft_bundle' ? '⚙️ 鉄に加工'
             : action === 'chop_many' ? '🪓 まとめ切り'
             : action === 'water_all' ? '🚿 一斉水やり'
             : action === 'mine_deep' ? '🌀 深部採掘'
+            : action === 'field_survey' ? '🧭 畑を調べる'
+            : action === 'story_time' ? '📖 絵本を読む'
             : tool.unlock_label || action;
           const btn = el('button', 'tool-btn');
           btn.type = 'button';
@@ -1108,13 +1148,20 @@ import { createRoomScene } from './room3d.js?v=3d3';
         card.appendChild(el('div', 'desc', bp.description));
         card.appendChild(el('div', 'meta', `できること: ${bp.unlock_label || '—'}`));
         card.appendChild(el('div', 'meta', `前提: ${bp.prereq_name || '—'}${bp.prereq_met ? ' クリア' : ' 未取得'}`));
+        const currentSkill = (data.skills || {})[bp.required_skill];
+        if (bp.required_skill) {
+          card.appendChild(el('div', 'meta', `スキル: ${bp.required_skill_name} Lv.${bp.required_skill_level}`
+            + `（${bp.skill_met ? 'クリア' : `今は Lv.${currentSkill ? currentSkill.level : 0}`}）`));
+        }
         const lack = missingCost(bp.cost);
         card.appendChild(el('div', 'need', bp.owned ? '開発済み' : lack.length ? `不足: ${lack.join(' / ')}` : `資材OK（${fmtCost(bp.cost)}）`));
-        const btn = el('button', 'small-btn' + (!bp.owned && built && bp.prereq_met && !lack.length ? ' sub' : ''));
+        const canDevelop = !bp.owned && built && bp.prereq_met && bp.skill_met && !lack.length;
+        const btn = el('button', 'small-btn' + (canDevelop ? ' sub' : ''));
         btn.type = 'button';
-        btn.disabled = bp.owned || !built || !bp.prereq_met || lack.length > 0;
+        btn.disabled = !canDevelop;
         btn.textContent = bp.owned ? '開発済み' : !built ? '工房が必要'
           : !bp.prereq_met ? `${bp.prereq_name} が必要`
+          : !bp.skill_met ? `${bp.required_skill_name} Lv.${bp.required_skill_level} が必要`
           : lack.length ? '資材が足りません'
           : `開発する（${fmtCost(bp.cost)}）`;
         btn.addEventListener('click', () => farmPost('/api/farm/develop-tool', {

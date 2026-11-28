@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import random
 from datetime import datetime, timedelta
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 # 作物: 種代はポイント(wallet)、収穫で食料を得る
 CROPS: Dict[str, Dict[str, Any]] = {
@@ -45,6 +45,47 @@ ANIMAL_NICKNAMES = [
     "モモ", "ココ", "ソラ", "ミルク", "ハナ", "マル", "ポチ", "チロ", "ルナ", "ピコ",
     "ふわり", "ころん", "ぽんた", "きなこ", "みかん", "すず", "こむぎ", "そらまめ",
 ]
+
+# 主人公の学習スキル。正解・挑戦で XP がたまり、レベルが上がると工房の設計図が増える。
+SKILLS: Dict[str, Dict[str, Any]] = {
+    "math": {
+        "name": "算数スキル", "emoji": "📐",
+        "description": "問題を とくと レベルアップ。計算や はかり方の 設計図が ひらく。",
+    },
+    "japanese": {
+        "name": "国語スキル", "emoji": "📖",
+        "description": "読んだり 書いたりすると レベルアップ。ことばの 設計図が ひらく。",
+    },
+}
+SKILL_SUBJECT_ALIASES: Dict[str, str] = {
+    "math": "math", "算数": "math",
+    "japanese": "japanese", "国語": "japanese",
+}
+
+
+def skill_key_for_subject(subject: str) -> Optional[str]:
+    """問題の subject（キーまたは日本語ラベル）をスキルキーに変換する。"""
+    return SKILL_SUBJECT_ALIASES.get(str(subject))
+
+
+SKILL_TITLES: Dict[str, list] = {
+    "math": ["数やっこ", "かぞえかた", "けいさんの達人", "すうがく博士", "計算の王者"],
+    "japanese": ["ひらがな", "かんじ名人", "ものがたり好き", "ことばの達人", "読書の王者"],
+}
+SKILL_XP_PER_CORRECT = 3
+SKILL_XP_PER_WRONG = 1
+SKILL_XP_PER_LEVEL = 10
+MAX_SKILL_LEVEL = len(SKILL_TITLES["math"])
+
+
+def skill_level(xp: int) -> int:
+    """XP からスキルレベルを求める（上限あり）。"""
+    return min(MAX_SKILL_LEVEL, max(0, int(xp)) // SKILL_XP_PER_LEVEL + 1)
+
+
+def skill_title(subject: str, level: int) -> str:
+    titles = SKILL_TITLES.get(subject, SKILL_TITLES["math"])
+    return titles[min(len(titles) - 1, max(0, level - 1))]
 
 
 # 建物: ポイントと資材で建設する
@@ -119,6 +160,20 @@ TOOL_BLUEPRINTS: Dict[str, Dict[str, Any]] = {
         "cost": {"points": 180, "wood": 25, "stone": 10},
         "unlocks": ["ride_boat"], "unlock_label": "湖に船で入れる",
         "description": "工房で 作った 小さなボート。湖の上を 移動できるようになる。",
+    },
+    "math_compass": {
+        "name": "算数コンパス", "emoji": "🧭", "grade": 4, "prereq": None,
+        "cost": {"points": 220, "wood": 18, "stone": 12},
+        "skill_requirement": {"subject": "math", "level": 3},
+        "unlocks": ["field_survey"], "unlock_label": "畑をまとめて10秒はやめる",
+        "description": "算数スキル Lv.3 で ひらく設計図。数字を 使って 畑の 成長を 計算する。",
+    },
+    "story_book": {
+        "name": "ことばの絵本", "emoji": "📖", "grade": 4, "prereq": None,
+        "cost": {"points": 220, "wood": 12, "stone": 8},
+        "skill_requirement": {"subject": "japanese", "level": 3},
+        "unlocks": ["story_time"], "unlock_label": "どうぶつ全員のなかよし度+2",
+        "description": "国語スキル Lv.3 で ひらく設計図。おはなしを 読んで どうぶつと 仲良くなる。",
     },
 }
 
@@ -287,6 +342,7 @@ def catalog() -> Dict[str, Any]:
         "shop": [{"key": key, **value} for key, value in SHOP_OFFERS.items()],
         "personalities": [{"key": key, **value} for key, value in ANIMAL_PERSONALITIES.items()],
         "workers": [{"key": key, **value} for key, value in WORKER_CANDIDATES.items()],
+        "skills": [{"key": key, **value} for key, value in SKILLS.items()],
         "plot_expansion_cost": PLOT_EXPANSION_COST,
         "max_plots": MAX_PLOTS,
     }

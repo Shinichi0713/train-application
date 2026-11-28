@@ -406,6 +406,53 @@ class FarmTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.develop_tool(account_id, "power_axe")
 
+    def test_boat_and_skill_unlocked_blueprints(self):
+        account_id = self.account["id"]
+        import sqlite3
+        with sqlite3.connect(self.store.path) as conn:
+            for key, amount in (("wood", 100), ("stone", 80), ("iron", 10)):
+                conn.execute(
+                    "INSERT OR REPLACE INTO farm_inventory (account_id, resource, amount) VALUES (?, ?, ?)",
+                    (account_id, key, amount),
+                )
+        self.store.buy_building(account_id, "workshop")
+
+        # ボートは工房の設計図。作ると湖に入れるようになる。
+        data = self.store.develop_tool(account_id, "boat")
+        boat = next(b for b in data["blueprints"] if b["key"] == "boat")
+        self.assertTrue(boat["owned"])
+        self.assertIn("湖", boat["unlock_label"])
+
+        # スキル Lv.3 で設計図がひらく。足りないうちは開発できない。
+        compass = next(b for b in data["blueprints"] if b["key"] == "math_compass")
+        self.assertEqual(compass["required_skill"], "math")
+        self.assertEqual(compass["required_skill_level"], 3)
+        self.assertFalse(compass["skill_met"])
+        with self.assertRaises(ValueError):
+            self.store.develop_tool(account_id, "math_compass")
+
+        for _ in range(7):
+            gain = self.store.add_skill_xp(account_id, "math", correct=True)
+        self.assertEqual(gain["after_level"], 3)
+        data = self.store.develop_tool(account_id, "math_compass")
+        self.assertTrue(next(b for b in data["blueprints"] if b["key"] == "math_compass")["owned"])
+
+        # 育ち中の畑をまとめて調べられる
+        data = self.store.plant(account_id, 0, "strawberry")
+        before_remaining = data["plots"][0]["remaining"]
+        data = self.store.use_tool_action(account_id, "field_survey")
+        self.assertLess(data["plots"][0]["remaining"], before_remaining)
+
+        # 国語スキルでも別の設計図がひらく
+        for _ in range(7):
+            gain = self.store.add_skill_xp(account_id, "japanese", correct=True)
+        self.assertEqual(gain["after_level"], 3)
+        data = self.store.develop_tool(account_id, "story_book")
+        self.assertTrue(next(b for b in data["blueprints"] if b["key"] == "story_book")["owned"])
+        self.store.buy_animal(account_id, "chicken")
+        data = self.store.use_tool_action(account_id, "story_time")
+        self.assertEqual(data["animals"][0]["bond"], 2)
+
     def test_expand_and_insufficient_points(self):
         account_id = self.account["id"]
         data = self.store.expand_farm(account_id)
@@ -458,6 +505,33 @@ class ApiTests(unittest.TestCase):
 
         duplicate = self.main.answer(created["quiz_id"], AnswerRequest(question_id=first["id"], answer="0"))
         self.assertEqual(duplicate["earned"], 0)
+
+    def test_quiz_answer_grows_subject_skill(self):
+        from study_app.models import AnswerRequest, QuizRequest
+        account = self._new_account("スキル")
+        aid = account["id"]
+        created = self.main.create_quiz(QuizRequest(
+            grade=1, subject="japanese", topics=[], count=1, account_id=aid
+        ))
+        first = created["questions"][0]
+        quiz = self.main._get_quiz(created["quiz_id"])
+        correct_answer = quiz["questions"][first["id"]].answer
+
+        result = self.main.answer(
+            created["quiz_id"], AnswerRequest(question_id=first["id"], answer=correct_answer)
+        )
+        gain = result["skill_gain"]
+        self.assertEqual(gain["subject"], "japanese")
+        self.assertEqual(gain["gained"], 3)
+        self.assertEqual(result["skills"]["japanese"]["xp"], 3)
+        self.assertEqual(result["skills"]["math"]["xp"], 0)
+        self.assertTrue(gain["after_level"] >= gain["before_level"])
+
+        duplicate = self.main.answer(
+            created["quiz_id"], AnswerRequest(question_id=first["id"], answer=correct_answer)
+        )
+        self.assertIsNone(duplicate["skill_gain"])
+        self.assertEqual(duplicate["skills"]["japanese"]["xp"], 3)
 
     def test_wrong_pin_on_login(self):
         from fastapi import HTTPException
