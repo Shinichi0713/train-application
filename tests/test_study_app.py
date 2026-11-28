@@ -368,6 +368,44 @@ class FarmTests(unittest.TestCase):
         data = self.store.use_tool_action(account_id, "craft_bundle")
         self.assertEqual(data["inventory"]["iron"], before_iron + 1)
 
+    def test_workshop_build_and_blueprint_development(self):
+        account_id = self.account["id"]
+        import sqlite3
+        with sqlite3.connect(self.store.path) as conn:
+            for key, amount in (("wood", 60), ("stone", 40), ("iron", 20), ("coal", 10)):
+                conn.execute(
+                    "INSERT OR REPLACE INTO farm_inventory (account_id, resource, amount) VALUES (?, ?, ?)",
+                    (account_id, key, amount),
+                )
+
+        # 工房が無いと開発できない
+        with self.assertRaises(ValueError):
+            self.store.develop_tool(account_id, "power_axe")
+
+        data = self.store.buy_building(account_id, "workshop")
+        self.assertTrue(data["workshop_built"])
+        self.assertTrue(any(b["key"] == "workshop" for b in data["buildings"]))
+        blueprint = next(b for b in data["blueprints"] if b["key"] == "power_axe")
+        self.assertFalse(blueprint["owned"])
+        self.assertFalse(blueprint["prereq_met"])
+
+        # 前提道具が無いと開発できない
+        with self.assertRaises(ValueError):
+            self.store.develop_tool(account_id, "power_axe")
+        self.store.buy_tool(account_id, "axe")
+
+        data = self.store.develop_tool(account_id, "power_axe")
+        developed = next(b for b in data["blueprints"] if b["key"] == "power_axe")
+        self.assertTrue(developed["owned"])
+        self.assertIn("🔧", data["event"]["message"])
+
+        before_wood = data["inventory"]["wood"]
+        data = self.store.use_tool_action(account_id, "chop_many")
+        self.assertEqual(data["inventory"]["wood"], before_wood + 12)
+
+        with self.assertRaises(ValueError):
+            self.store.develop_tool(account_id, "power_axe")
+
     def test_expand_and_insufficient_points(self):
         account_id = self.account["id"]
         data = self.store.expand_farm(account_id)
@@ -428,6 +466,32 @@ class ApiTests(unittest.TestCase):
         with self.assertRaises(HTTPException):
             self.main.login(account["id"], LoginRequest(pin="9999"))
 
+    def test_taro_shop_buy_coal_and_iron(self):
+        from fastapi import HTTPException
+        from study_app.models import FarmShopBuyRequest
+        account = self._new_account("たろうさんの店")
+        aid = account["id"]
+        self.main.store.add_points(aid, "テスト", 200)
+        before = self.main.store.get_account(aid)["wallet"]
+
+        catalog = self.main.get_farm(aid)["catalog"]
+        self.assertEqual({item["key"] for item in catalog["shop"]}, {"coal", "iron"})
+        data = self.main.farm_shop_buy(FarmShopBuyRequest(account_id=aid, resource="iron"))
+        self.assertEqual(data["inventory"]["iron"], 1)
+        self.assertEqual(data["account"]["wallet"], before - 60)
+        self.assertEqual(data["account"]["total_points"], before)  # 累計ポイントは減らさない
+
+        data = self.main.farm_shop_buy(FarmShopBuyRequest(account_id=aid, resource="coal", amount=2))
+        self.assertEqual(data["inventory"]["coal"], 4)
+        self.assertEqual(data["account"]["wallet"], before - 60 - 60)
+        self.assertIn("石炭", data["event"]["message"])
+
+        with self.assertRaises(HTTPException):  # 売っていない資材
+            self.main.farm_shop_buy(FarmShopBuyRequest(account_id=aid, resource="wood"))
+        poor = self._new_account("お店びんぼう")
+        with self.assertRaises(HTTPException):  # ポイント不足
+            self.main.farm_shop_buy(FarmShopBuyRequest(account_id=poor["id"], resource="iron"))
+
     def test_farm_endpoints(self):
         from fastapi import HTTPException
         from study_app.models import (
@@ -483,6 +547,35 @@ class ApiTests(unittest.TestCase):
         poor = self._new_account("農場びんぼう")
         with self.assertRaises(HTTPException):
             self.main.farm_plant(FarmPlantRequest(account_id=poor["id"], plot=0, crop="cabbage"))
+
+    def test_workshop_development_api(self):
+        from fastapi import HTTPException
+        from study_app.models import FarmBuildingRequest, FarmBuyToolRequest, FarmToolActionRequest
+        account = self._new_account("工房API")
+        account_id = account["id"]
+        self.main.store.add_points(account_id, "テスト", 1000)
+        import sqlite3
+        with sqlite3.connect(self.main.store.path) as conn:
+            for key, amount in (("wood", 60), ("stone", 40), ("iron", 20), ("coal", 10)):
+                conn.execute(
+                    "INSERT OR REPLACE INTO farm_inventory (account_id, resource, amount) VALUES (?, ?, ?)",
+                    (account_id, key, amount),
+                )
+
+        with self.assertRaises(HTTPException):
+            self.main.farm_develop_tool(FarmBuyToolRequest(account_id=account_id, tool="power_axe"))
+        data = self.main.farm_buy_building(FarmBuildingRequest(account_id=account_id, building="workshop"))
+        self.assertTrue(data["workshop_built"])
+        with self.assertRaises(HTTPException):
+            self.main.farm_develop_tool(FarmBuyToolRequest(account_id=account_id, tool="power_axe"))
+
+        self.main.farm_buy_tool(FarmBuyToolRequest(account_id=account_id, tool="axe"))
+        data = self.main.farm_develop_tool(FarmBuyToolRequest(account_id=account_id, tool="power_axe"))
+        self.assertTrue(any(b["key"] == "power_axe" and b["owned"] for b in data["blueprints"]))
+
+        before = data["inventory"]["wood"]
+        data = self.main.farm_tool_action(FarmToolActionRequest(account_id=account_id, action="chop_many"))
+        self.assertEqual(data["inventory"]["wood"], before + 12)
 
     def test_worker_encounter_hire_collect_api(self):
         from study_app.models import AnswerRequest, FarmCollectWorkerRequest, FarmHireWorkerRequest, QuizRequest

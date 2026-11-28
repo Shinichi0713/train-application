@@ -1,0 +1,1303 @@
+// 牧場の 3D シーン（Three.js / 斜め俯瞰のジオラマ）
+// app.js の farmGame と同じ公開インターフェースを提供する。
+import * as THREE from 'three';
+
+export function createFarmGame({ $, el, state, farmPost, resLabel }) {
+  const canvas = $('farm-canvas');
+  const overlay = $('farm-overlay');
+  const minimap = $('farm-minimap');
+  const panel = $('farm-action-panel');
+
+  const WORLD = { w: 1800, h: 1000 };
+  const VIEW_H = 210;
+  // 人に近い低めの視点。キャラが小さくなりすぎないように視野を狭めつつ角度を下げる。
+  const CAM_HEIGHT = 210;
+  const CAM_BACK = 560;
+  const CAM_LOOK_Y = 12;
+  const CAM_LOOK_AHEAD = 20;
+  const CAM_ELEV = Math.atan2(CAM_HEIGHT, CAM_BACK + CAM_LOOK_AHEAD);
+  const CAM_HALF_DEPTH = VIEW_H / (2 * Math.sin(CAM_ELEV));
+  const CAM_AHEAD = CAM_LOOK_AHEAD + CAM_HALF_DEPTH + CAM_LOOK_Y / Math.tan(CAM_ELEV);
+  const CAM_BEHIND = CAM_HALF_DEPTH - CAM_LOOK_Y / Math.tan(CAM_ELEV) - CAM_LOOK_AHEAD;
+  const CAM_MARGIN = 130;
+  const CHAR_SCALE = 2.3;
+  const ZONES = [
+    { key: 'field', name: '🌾 畑エリア', x: 30, y: 90, w: 660, h: 310, color: 0xf3e3bd, border: 0xd2c08f },
+    { key: 'pasture', name: '🐄 どうぶつの牧場', x: 760, y: 90, w: 500, h: 450, color: 0xdff0c8, border: 0x95c47a },
+    { key: 'village', name: '🏠 働き手のむら', x: 1330, y: 90, w: 440, h: 450, color: 0xf8e7cb, border: 0xd8b98a },
+    { key: 'forest', name: '🌲 もりと こうみゃく', x: 30, y: 470, w: 660, h: 470, color: 0xd6ecc8, border: 0x8fbd80 },
+    { key: 'plaza', name: '🌻 ひろば', x: 760, y: 590, w: 1010, h: 350, color: 0xedf2c6, border: 0xb4c98a },
+    { key: 'workshop', name: '🔧 道具工房', x: 1540, y: 600, w: 220, h: 330, color: 0xf9e6bd, border: 0xd5ad5f },
+  ];
+  const AREA_TARGETS = {
+    field: { x: 360, y: 250 }, pasture: { x: 1010, y: 300 }, village: { x: 1550, y: 300 },
+    forest: { x: 350, y: 720 }, plaza: { x: 1120, y: 760 }, workshop: { x: 1650, y: 770 },
+  };
+  const WORKSHOP_SPOT = AREA_TARGETS.workshop;
+  const BUILDING_SPOTS = [[860, 700], [1060, 760], [1260, 700], [1460, 760]];
+  const HOUSES = [
+    { key: 'home', name: 'わたしの おうち', x: 1390, y: 175, tone: 'home' },
+    { key: 'taro', name: 'たろうさんの いえ', x: 1550, y: 175, tone: 'taro' },
+    { key: 'hana', name: 'はなさんの いえ', x: 1710, y: 175, tone: 'hana' },
+  ];
+  const PERSONALITY_LINES = {
+    genki: ['いっしょに あそぼ！', 'げんき！ げんき！', 'たのしいね！'],
+    otonashii: ['こんにちは…', 'ゆっくり していこうね', 'あなたが 来ると うれしい'],
+    kuishinbo: ['おいしいもの ある？', 'おなか すいちゃった…', 'ごはん たのしみ！'],
+    nonbiri: ['のんびり してるよ〜', '今日も いい おてんき', 'のんびり だねぇ'],
+    nakayoshi: ['だいすき！', 'また 来てね！', 'なかよし だね💛'],
+  };
+  const WORKER_LINES = {
+    taro: ['畑の 手伝い するよ', 'おいしい 野菜が とれたよ'],
+    hana: ['どうぶつ だいすき', 'ミルク もってきてね'],
+    ken: ['木を きるよ！', '森は すてきだね'],
+    mina: ['石を さがしてるよ', 'こうみゃく へ いこう'],
+    sora: ['機械は まかせて！', 'キラキラ してるよ'],
+  };
+  const SHIRTS = { taro: 0x69a95e, hana: 0xef91ae, ken: 0x9b7648, mina: 0x6385b8, sora: 0xe0a33b };
+  const HAT_COLORS = { taro: 0xe8c46b, hana: 0xe86f96, ken: 0x5a4632, mina: 0xf0b53f, sora: 0x4f8fc8 };
+  const CROP_COLORS = { cabbage: 0x9fd06d, tomato: 0xe8664f, strawberry: 0xef7f9c, sunflower: 0xf3c744 };
+
+  // ---------------------------------------------------------------- three.js 基盤
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(960, 540, false);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xd9eef7);
+  scene.fog = new THREE.Fog(0xdcefd6, 1500, 3200);
+
+  let aspect = 960 / 540;
+  const camera = new THREE.OrthographicCamera(-VIEW_H * aspect / 2, VIEW_H * aspect / 2, VIEW_H / 2, -VIEW_H / 2, 1, 5000);
+  const camCenter = { x: 480, z: 300 };
+
+  const hemi = new THREE.HemisphereLight(0xfff7df, 0x9ab97d, 1.35);
+  scene.add(hemi);
+  const sunRig = new THREE.Group();
+  const sun = new THREE.DirectionalLight(0xffe6b8, 1.6);
+  sun.position.set(-320, 760, 300);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.left = -650;
+  sun.shadow.camera.right = 650;
+  sun.shadow.camera.top = 650;
+  sun.shadow.camera.bottom = -650;
+  sun.shadow.camera.near = 1;
+  sun.shadow.camera.far = 2000;
+  sun.shadow.bias = -0.0007;
+  sun.target.position.set(0, 0, 0);
+  sunRig.add(sun, sun.target);
+  scene.add(sunRig);
+
+  function mat(color, extra = {}) {
+    return new THREE.MeshLambertMaterial({
+      color,
+      emissive: extra.emissive ?? 0x000000,
+      emissiveIntensity: extra.emissiveIntensity ?? 1,
+      transparent: !!extra.transparent,
+      opacity: extra.opacity ?? 1,
+      side: extra.side ?? THREE.FrontSide,
+      flatShading: !!extra.flatShading,
+    });
+  }
+  function put(parent, geo, color, x = 0, y = 0, z = 0, opts = {}) {
+    const m = new THREE.Mesh(geo, color instanceof THREE.Material ? color : mat(color, opts));
+    m.position.set(x, y, z);
+    m.castShadow = opts.cast !== false;
+    m.receiveShadow = !!opts.receive;
+    parent.add(m);
+    return m;
+  }
+  function box(parent, w, h, d, color, x, y, z, opts) { return put(parent, new THREE.BoxGeometry(w, h, d), color, x, y, z, opts); }
+  function ball(parent, r, color, x, y, z, opts) { return put(parent, new THREE.SphereGeometry(r, 12, 10), color, x, y, z, opts); }
+  function cone(parent, r, h, color, x, y, z, opts) { return put(parent, new THREE.ConeGeometry(r, h, 10), color, x, y, z, opts); }
+  function rod(parent, r, h, color, x, y, z, opts) { return put(parent, new THREE.CylinderGeometry(r, r, h, 8), color, x, y, z, opts); }
+  function ring(parent, r, color, x, y, z, tube = 0.35) {
+    const m = put(parent, new THREE.TorusGeometry(r, tube, 6, 28), mat(color, { transparent: true, opacity: 0.9 }), x, y, z, { cast: false });
+    m.rotation.x = -Math.PI / 2;
+    return m;
+  }
+  function roundedShape(w, h, r) {
+    const s = new THREE.Shape();
+    const x = -w / 2, y = -h / 2;
+    s.moveTo(x + r, y);
+    s.lineTo(x + w - r, y);
+    s.quadraticCurveTo(x + w, y, x + w, y + r);
+    s.lineTo(x + w, y + h - r);
+    s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    s.lineTo(x + r, y + h);
+    s.quadraticCurveTo(x, y + h, x, y + h - r);
+    s.lineTo(x, y + r);
+    s.quadraticCurveTo(x, y, x + r, y);
+    return s;
+  }
+  function flatPatch(parent, w, h, color, x, z, r = 18, y = 0.6) {
+    const geo = new THREE.ShapeGeometry(roundedShape(w, h, r), 8);
+    const m = put(parent, geo, mat(color, { side: THREE.DoubleSide }), x, y, z, { cast: false, receive: true });
+    m.rotation.x = Math.PI / 2;
+    return m;
+  }
+
+  // ---------------------------------------------------------------- 静的な世界
+  const ground = put(scene, new THREE.PlaneGeometry(WORLD.w + 500, WORLD.h + 500), mat(0xbfe0a2, { receive: true }), WORLD.w / 2, 0, WORLD.h / 2, { cast: false, receive: true });
+  ground.rotation.x = -Math.PI / 2;
+
+  ZONES.forEach((z) => {
+    flatPatch(scene, z.w, z.h, z.color, z.x + z.w / 2, z.y + z.h / 2, 26, 0.8);
+    const edge = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.ShapeGeometry(roundedShape(z.w, z.h, 26), 8)),
+      new THREE.LineBasicMaterial({ color: z.border, transparent: true, opacity: 0.9 })
+    );
+    edge.rotation.x = Math.PI / 2;
+    edge.position.set(z.x + z.w / 2, 1.1, z.y + z.h / 2);
+    scene.add(edge);
+  });
+
+  const pathCurves = [
+    [[360, 395], [360, 520], [360, 790], [360, 940]],
+    [[40, 435], [520, 420], [1040, 450], [1540, 435]],
+    [[1000, 535], [1000, 650], [1000, 820], [1000, 930]],
+    [[1470, 535], [1470, 650], [1470, 840], [1470, 930]],
+    [[1470, 770], [1650, 770]],
+  ];
+  pathCurves.forEach((pts) => {
+    const curve = new THREE.CatmullRomCurve3(pts.map(([x, y]) => new THREE.Vector3(x, 0, y)));
+    const path = put(scene, new THREE.TubeGeometry(curve, 48, 19, 6, false), mat(0xf2e2bd), 0, 2.2, 0, { cast: false, receive: true });
+    path.scale.y = 0.14;
+  });
+
+  function makeTree(scale = 1) {
+    const g = new THREE.Group();
+    rod(g, 0.8 * scale, 8 * scale, 0x8a613b, 0, 4 * scale, 0);
+    ball(g, 3.4 * scale, 0x7bb76c, -1.6 * scale, 10 * scale, 0);
+    ball(g, 3.7 * scale, 0x88c477, 1.8 * scale, 10.8 * scale, 0.4 * scale);
+    ball(g, 4.1 * scale, 0x95cf80, 0, 13 * scale, -0.4 * scale);
+    ball(g, 1.2 * scale, 0xffffff, -1.2 * scale, 15 * scale, 1.6 * scale, { transparent: true, opacity: 0.5 });
+    return g;
+  }
+  [[80, 520, 1.1], [210, 570, 0.85], [620, 525, 1], [110, 880, 0.9], [600, 890, 1.05], [320, 505, 0.75], [500, 915, 0.8],
+    [90, 660, 0.9], [540, 760, 0.95], [250, 940, 0.8], [640, 620, 0.8]].forEach(([x, y, s]) => {
+    const t = makeTree(s); t.position.set(x, 0, y); scene.add(t);
+  });
+  [[1420, 140], [1720, 500], [1370, 510]].forEach(([x, y]) => {
+    const t = makeTree(0.72); t.position.set(x, 0, y); scene.add(t);
+  });
+
+  // 草・花はインスタンスで軽量に描画
+  function scatterInstanced(geo, color, positions, scaleFn, colorFn) {
+    const inst = new THREE.InstancedMesh(geo, mat(color), positions.length);
+    const dummy = new THREE.Object3D();
+    positions.forEach((p, i) => {
+      dummy.position.set(p.x, p.y, p.z);
+      dummy.rotation.set(0, p.r || 0, 0);
+      const s = scaleFn(p, i);
+      dummy.scale.set(s, s, s);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+      if (colorFn) inst.setColorAt(i, new THREE.Color(colorFn(p, i)));
+    });
+    inst.instanceMatrix.needsUpdate = true;
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    inst.castShadow = false;
+    inst.receiveShadow = false;
+    scene.add(inst);
+    return inst;
+  }
+  const grassPositions = [];
+  const flowerPositions = [];
+  for (let i = 0; i < 240; i++) {
+    const x = 24 + ((i * 233 + 47) % (WORLD.w - 48));
+    const z = 24 + ((i * 181 + 83) % (WORLD.h - 48));
+    grassPositions.push({ x, y: 1.6, z, r: (i % 7) * 0.5 });
+    if (i % 3 === 0) flowerPositions.push({ x: x + 7, y: 2.2, z: z + 5, r: i, i });
+  }
+  scatterInstanced(new THREE.ConeGeometry(0.9, 4.2, 4), 0x7fbb6c, grassPositions, (p) => 0.7 + (p.r % 3) * 0.12);
+  scatterInstanced(new THREE.SphereGeometry(0.85, 6, 5), 0xffffff, flowerPositions, () => 0.9,
+    (p) => [0xf291a5, 0xf6cf5b, 0xffffff, 0xa99be0][p.i % 4]);
+
+  // 牧場の池・わら・柵
+  const pond = put(scene, new THREE.CylinderGeometry(26, 26, 1.5, 24), mat(0xa9d9df, { transparent: true, opacity: 0.9 }), 930, 1.4, 455, { cast: false, receive: true });
+  pond.scale.z = 0.55;
+  ring(scene, 26, 0x79b5bd, 930, 2.2, 455).scale.z = 0.55;
+  [[1180, 470], [1230, 474]].forEach(([x, z]) => {
+    const hay = put(scene, new THREE.CylinderGeometry(11, 11, 15, 10), mat(0xe6c27a), x, 8, z);
+    hay.rotation.z = Math.PI / 2;
+  });
+  for (let x = 775; x <= 1245; x += 58) {
+    rod(scene, 1.6, 12, 0xa57345, x, 6, 100);
+    rod(scene, 1.6, 12, 0xa57345, x, 6, 530);
+  }
+  for (let z = 158; z <= 500; z += 58) {
+    rod(scene, 1.6, 12, 0xa57345, 775, 6, z);
+    rod(scene, 1.6, 12, 0xa57345, 1245, 6, z);
+  }
+  [775, 530].forEach((z) => box(scene, 470, 1.8, 1.8, 0xe0b77d, 1010, 9, z));
+  [775, 1245].forEach((x) => box(scene, 1.8, 1.8, 430, 0xe0b77d, x, 9, 315));
+
+  // 湖と川（装飾。移動や当たり判定には影響しない）
+  const ripples = [];
+  function waterRibbon(points, width, color, y, opacity = 1) {
+    const left = [], right = [];
+    points.forEach((p, i) => {
+      const prev = points[Math.max(0, i - 1)], next = points[Math.min(points.length - 1, i + 1)];
+      const dx = next.x - prev.x, dz = next.z - prev.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const nx = -dz / len, nz = dx / len;
+      left.push({ x: p.x + nx * width / 2, z: p.z + nz * width / 2 });
+      right.push({ x: p.x - nx * width / 2, z: p.z - nz * width / 2 });
+    });
+    const shape = new THREE.Shape();
+    shape.moveTo(left[0].x, left[0].z);
+    left.slice(1).forEach((p) => shape.lineTo(p.x, p.z));
+    right.reverse().forEach((p) => shape.lineTo(p.x, p.z));
+    shape.closePath();
+    const mesh = put(scene, new THREE.ShapeGeometry(shape, 12), mat(color, { side: THREE.DoubleSide, transparent: opacity < 1, opacity }), 0, y, 0, { cast: false, receive: true });
+    mesh.rotation.x = Math.PI / 2;
+    return mesh;
+  }
+  const riverPoints = [
+    { x: 700, z: -40 }, { x: 688, z: 150 }, { x: 712, z: 330 }, { x: 690, z: 500 },
+    { x: 724, z: 680 }, { x: 706, z: 850 }, { x: 730, z: 1040 },
+  ];
+  waterRibbon(riverPoints, 44, 0xd8c79b, 0.86);
+  waterRibbon(riverPoints, 28, 0x86cfe4, 0.98, 0.92);
+  // 川にかかる小さな木橋
+  box(scene, 118, 3.2, 30, 0xb58654, 706, 6.5, 560, { receive: true });
+  [-52, 52].forEach((dx) => box(scene, 3, 10, 34, 0x8a623c, 706 + dx, 3.5, 560));
+
+  const lakeX = 1180, lakeZ = 830;
+  const lakeBed = put(scene, new THREE.CylinderGeometry(66, 66, 1.2, 32), mat(0xd8c79b), lakeX, 0.9, lakeZ, { cast: false, receive: true });
+  lakeBed.scale.z = 0.7;
+  const lakeWater = put(scene, new THREE.CylinderGeometry(58, 58, 1.4, 32), mat(0x8ad2e6, { transparent: true, opacity: 0.9 }), lakeX, 1.6, lakeZ, { cast: false, receive: true });
+  lakeWater.scale.z = 0.7;
+  const shore = ring(scene, 61, 0x8fbf86, lakeX, 1.85, lakeZ, 2.2);
+  shore.scale.y = 0.7;
+  [[-24, -8], [10, 14], [26, -14]].forEach(([dx, dz], i) => {
+    const pad = ring(scene, 6, 0x76b96f, lakeX + dx, 1.98, lakeZ + dz, 1.6);
+    pad.userData.phase = i;
+    ripples.push(pad);
+  });
+  [[700, 210], [710, 420], [705, 720], [716, 920]].forEach(([x, z], i) => {
+    const r = ring(scene, 8, 0xe2f7ff, x, 1.95, z, 0.45);
+    r.material.opacity = 0.55;
+    r.userData.phase = i * 1.3;
+    ripples.push(r);
+  });
+
+  // 雲
+  const clouds = [];
+  [[0, 150, 1], [520, 190, 0.75], [1120, 130, 1.1], [1650, 175, 0.85]].forEach(([x, y, s]) => {
+    const g = new THREE.Group();
+    ball(g, 11 * s, 0xffffff, -12 * s, 0, 0, { cast: false });
+    ball(g, 15 * s, 0xffffff, 0, 3 * s, 0, { cast: false });
+    ball(g, 11 * s, 0xffffff, 14 * s, 0, 0, { cast: false });
+    g.position.set(x, y, 120 + (x % 300));
+    g.userData.speed = 7 + s * 4;
+    scene.add(g);
+    clouds.push(g);
+  });
+
+  function makeCottage(tone) {
+    const palettes = {
+      home: [0xfff0cf, 0xd67a5b, 0x8b5a3b], taro: [0xf5e9c9, 0x74a06c, 0x8b5a3b],
+      hana: [0xffe7ea, 0xcb7d97, 0x9b6374], barn: [0xf7e5c6, 0xc96a55, 0x8b5a3b],
+      pond: [0xe5f2e2, 0x78a8a0, 0x5f857d], windmill: [0xf5ecd2, 0x8f9ec2, 0x6b6f8c],
+      workshop: [0xffe9bd, 0xc4873f, 0x8a5a2c],
+    };
+    const [wall, roof, door] = palettes[tone] || palettes.home;
+    const g = new THREE.Group();
+    box(g, 16, 10, 13, wall, 0, 5, 0, { receive: true });
+    const roofMesh = put(g, new THREE.ConeGeometry(12.5, 8, 4), mat(roof), 0, 13.6, 0);
+    roofMesh.rotation.y = Math.PI / 4;
+    box(g, 4, 7, 1, door, 0, 3.5, 6.7);
+    ball(g, 0.35, 0xf6d475, 1.3, 3.6, 7.3);
+    [-5, 5].forEach((wx) => box(g, 3.4, 3.4, 0.6, mat(0xffecb6, { emissive: 0xffd98a, emissiveIntensity: 0.6 }), wx, 6, 6.7));
+    box(g, 2.2, 7, 2.2, 0xb87858, 5.4, 15.5, -2);
+    const smoke = [];
+    for (let i = 0; i < 3; i++) {
+      const puff = ball(g, 1.5, mat(0xffffff, { transparent: true, opacity: 0.5 }), 5.4, 19 + i * 3, -2, { cast: false });
+      smoke.push(puff);
+    }
+    g.userData.smoke = smoke;
+    return g;
+  }
+  const cottages = [];
+  HOUSES.forEach((h) => { const c = makeCottage(h.tone); c.position.set(h.x, 0, h.y); scene.add(c); cottages.push(c); });
+
+  // ---------------------------------------------------------------- 動的な objects
+  const player = {
+    x: 480, y: 300, tx: 480, ty: 300, speed: 180, moving: false, facing: 'down',
+    step: 0, blink: 0, blinkAt: 1.5, cheer: 0, wave: 0,
+  };
+  let interactables = [];
+  let selected = null;
+  let lastTs = 0;
+  let raf = 0;
+  let nowMs = 0;
+  const anim = new Map();
+  const bubbles = [];
+  const particles = [];
+  const groups = new Map();
+  const labels = new Map();
+  const pickables = [];
+  const keys = new Set();
+  let keyWalking = false;
+  let workshopBuilt = false;
+  let areaListener = null;
+  let workshopListener = null;
+  let houseListener = null;
+  let currentArea = null;
+  let scenery = [];
+
+  // 主人公だけ少し頭の大きい「ちび少年」にする。目はまばたきできるグループにまとめる。
+  function makeHero(shirt) {
+    const g = new THREE.Group();
+    const skin = 0xffd9b3, hairColor = 0x6b4226;
+    const armL = new THREE.Group(), armR = new THREE.Group(), legL = new THREE.Group(), legR = new THREE.Group();
+
+    legL.position.set(-0.75, 1.25, 0); legR.position.set(0.75, 1.25, 0);
+    [legL, legR].forEach((leg) => {
+      rod(leg, 0.5, 1.9, 0x40527a, 0, -0.85, 0);
+      box(leg, 1.3, 0.5, 1.7, 0x4a3324, 0, -1.75, 0.25);
+    });
+    g.add(legL, legR);
+
+    rod(g, 1.7, 2.6, shirt, 0, 2.5, 0);
+    ball(g, 0.42, 0xffffff, 0, 3.65, 1.25, { cast: false });
+
+    armL.position.set(-1.85, 3.35, 0); armR.position.set(1.85, 3.35, 0);
+    [armL, armR].forEach((arm) => {
+      rod(arm, 0.42, 2, skin, 0, -0.9, 0);
+      ball(arm, 0.45, skin, 0, -1.85, 0);
+    });
+    g.add(armL, armR);
+
+    ball(g, 2.15, skin, 0, 5.5, 0.1);
+    ball(g, 0.42, skin, -2.05, 5.4, 0); ball(g, 0.42, skin, 2.05, 5.4, 0);
+    // 頭全体を覆う丸い帽子＋ふさふさの前髪。はげて見えないように生え際を広く取る。
+    const cap = ball(g, 2.25, hairColor, 0, 6.15, -0.35, { cast: false }); cap.scale.set(1, 0.78, 1);
+    [-1.8, -0.9, 0, 0.9, 1.8].forEach((x, i) => {
+      const bang = ball(g, 0.8, hairColor, x, i === 2 ? 6.35 : 6.45, 1.9, { cast: false });
+      bang.scale.set(1, 0.75, 0.6);
+    });
+    [-2.0, 2.0].forEach((x) => {
+      const side = ball(g, 0.6, hairColor, x, 5.55, 0.7, { cast: false });
+      side.scale.y = 1.35;
+    });
+    [[-1.1, -0.5], [0.2, 0.1], [1.3, 0.5]].forEach(([x, tilt]) => {
+      const spike = cone(g, 0.45, 1.3, hairColor, x, 7.55, -0.2, { cast: false });
+      spike.rotation.z = tilt;
+    });
+
+    function eye(x) {
+      const e = new THREE.Group();
+      e.position.set(x, 5.55, 2.15);
+      ball(e, 0.42, 0xffffff, 0, 0, 0, { cast: false });
+      ball(e, 0.27, 0x2d3439, 0, -0.05, 0.28, { cast: false });
+      ball(e, 0.1, 0xffffff, -0.1, 0.12, 0.48, { cast: false });
+      return e;
+    }
+    const eyeL = eye(-0.78), eyeR = eye(0.78);
+    g.add(eyeL, eyeR);
+    const blushL = ball(g, 0.3, 0xff9aa5, -1.4, 5.05, 2.0, { cast: false });
+    const blushR = ball(g, 0.3, 0xff9aa5, 1.4, 5.05, 2.0, { cast: false });
+    blushL.scale.y = 0.55; blushR.scale.y = 0.55;
+    const smile = box(g, 0.5, 0.12, 0.12, 0xb85c5c, 0, 4.95, 2.35, { cast: false });
+    return { g, armL, armR, legL, legR, eyeL, eyeR, smile, tool: null };
+  }
+
+  function makePerson(shirt, hatKey = null, withTool = false, hero = false) {
+    if (hero) return makeHero(shirt);
+    const g = new THREE.Group();
+    const armL = new THREE.Group(), armR = new THREE.Group(), legL = new THREE.Group(), legR = new THREE.Group();
+    rod(g, 1.5, 3.2, shirt, 0, 2.6, 0);
+    ball(g, 1.5, 0xffd8b0, 0, 4.7, 0);
+    const hair = ball(g, 1.55, hatKey ? HAT_COLORS[hatKey] || 0x6b3f1d : 0x6b3f1d, 0, 5.05, -0.15);
+    hair.scale.y = 0.7;
+    const eyeL = ball(g, 0.19, 0x333333, -0.55, 4.75, 1.35, { cast: false });
+    const eyeR = ball(g, 0.19, 0x333333, 0.55, 4.75, 1.35, { cast: false });
+    const smile = box(g, 0.9, 0.14, 0.12, 0xa45c4c, 0, 4.35, 1.42, { cast: false });
+    armL.position.set(-1.6, 3.9, 0); armR.position.set(1.6, 3.9, 0);
+    rod(armL, 0.42, 2.4, 0xffd8b0, 0, -1.1, 0);
+    rod(armR, 0.42, 2.4, 0xffd8b0, 0, -1.1, 0);
+    g.add(armL, armR);
+    legL.position.set(-0.7, 1.3, 0); legR.position.set(0.7, 1.3, 0);
+    rod(legL, 0.55, 2.4, 0x3f4e5f, 0, -1.1, 0);
+    rod(legR, 0.55, 2.4, 0x3f4e5f, 0, -1.1, 0);
+    box(legL, 1.3, 0.6, 1.8, 0x5a3a22, 0, -2.1, 0.3);
+    box(legR, 1.3, 0.6, 1.8, 0x5a3a22, 0, -2.1, 0.3);
+    g.add(legL, legR);
+    if (hatKey) {
+      const brim = rod(g, 1.8, 0.25, HAT_COLORS[hatKey] || 0xe8c46b, 0, 5.5, 0);
+      brim.castShadow = false;
+      ball(g, 1.1, HAT_COLORS[hatKey] || 0xe8c46b, 0, 5.75, 0);
+    }
+    let tool = null;
+    if (withTool) {
+      tool = new THREE.Group();
+      rod(tool, 0.22, 3.2, 0x8a5a32, 0, -1.4, 0);
+      box(tool, 2.4, 0.6, 0.6, 0xa9b2b8, 0.5, -2.9, 0);
+      tool.position.set(0, -2.1, 0.4);
+      armR.add(tool);
+    }
+    return { g, armL, armR, legL, legR, eyeL, eyeR, smile, tool };
+  }
+
+  function makeAnimal(kind) {
+    const g = new THREE.Group();
+    const parts = {};
+    if (kind === 'chicken') {
+      const body = ball(g, 1.5, 0xfff8e8, 0, 2, 0); parts.body = body; body.scale.set(1.15, 0.95, 1);
+      parts.headPivot = new THREE.Group(); parts.headPivot.position.set(0, 2.9, 1.1); g.add(parts.headPivot);
+      ball(parts.headPivot, 1, 0xfff8e8, 0, 0, 0);
+      ball(parts.headPivot, 0.45, 0xe95b5b, -0.3, 1, 0);
+      ball(parts.headPivot, 0.45, 0xe95b5b, 0.3, 1, 0);
+      const beak = cone(parts.headPivot, 0.42, 1.1, 0xf0a83a, 0, -0.1, 1.1); beak.rotation.x = Math.PI / 2;
+      ball(parts.headPivot, 0.15, 0x333333, -0.42, 0.15, 0.88, { cast: false });
+      ball(parts.headPivot, 0.15, 0x333333, 0.42, 0.15, 0.88, { cast: false });
+      cone(g, 0.9, 2.4, 0xf3e6c9, 0, 3, -1.7).rotation.x = -0.5;
+      rod(g, 0.16, 1.6, 0xd99b3c, -0.6, 0.7, 0); rod(g, 0.16, 1.6, 0xd99b3c, 0.6, 0.7, 0);
+    } else if (kind === 'rabbit') {
+      const body = ball(g, 1.5, 0xf7f7f0, 0, 2, -0.2); parts.body = body; body.scale.set(1, 0.9, 1.15);
+      ball(g, 1.15, 0xf7f7f0, 0, 3.2, 1.1);
+      parts.earL = new THREE.Group(); parts.earR = new THREE.Group();
+      parts.earL.position.set(-0.55, 4, 0.9); parts.earR.position.set(0.55, 4, 0.9);
+      g.add(parts.earL, parts.earR);
+      const earA = ball(parts.earL, 0.55, 0xf7f7f0, 0, 1.5, 0); earA.scale.set(0.7, 2.1, 0.5);
+      const earB = ball(parts.earR, 0.55, 0xf7f7f0, 0, 1.5, 0); earB.scale.set(0.7, 2.1, 0.5);
+      const innerA = ball(parts.earL, 0.28, 0xf6b8c2, 0, 1.5, 0.25); innerA.scale.set(0.6, 1.8, 0.4);
+      const innerB = ball(parts.earR, 0.28, 0xf6b8c2, 0, 1.5, 0.25); innerB.scale.set(0.6, 1.8, 0.4);
+      ball(parts.body, 1.5, 0xf7f7f0, 0, 0, -1.4);
+      ball(g, 0.15, 0x333333, -0.4, 3.35, 2, { cast: false });
+      ball(g, 0.15, 0x333333, 0.4, 3.35, 2, { cast: false });
+      ball(g, 0.2, 0xe88aa0, 0, 3, 2.15, { cast: false });
+    } else {
+      const body = box(g, 4.4, 2.8, 2.6, 0xfffdf5, 0, 2.6, 0, { receive: true }); parts.body = body;
+      ball(g, 0.85, 0x6d5542, -1.2, 3.5, 1.34); ball(g, 0.7, 0x6d5542, 1.2, 1.9, 1.34);
+      parts.headPivot = new THREE.Group(); parts.headPivot.position.set(0, 3.6, 1.7); g.add(parts.headPivot);
+      ball(parts.headPivot, 1.35, 0xfffdf5, 0, 0, 0);
+      ball(parts.headPivot, 1.1, 0xf2b8b8, 0, -0.5, 1.1);
+      ball(parts.headPivot, 0.13, 0x333333, -0.55, 0.3, 1.12, { cast: false });
+      ball(parts.headPivot, 0.13, 0x333333, 0.55, 0.3, 1.12, { cast: false });
+      cone(parts.headPivot, 0.3, 0.8, 0xe9d7bd, -0.9, 1.1, 0);
+      cone(parts.headPivot, 0.3, 0.8, 0xe9d7bd, 0.9, 1.1, 0);
+      parts.tail = new THREE.Group(); parts.tail.position.set(0, 3.2, -1.5); g.add(parts.tail);
+      rod(parts.tail, 0.16, 1.8, 0xcbb493, 0, -0.7, 0);
+      ball(parts.tail, 0.42, 0x6d5542, 0, -1.6, 0);
+      [-1.5, 1.5].forEach((lx) => [-0.85, 0.85].forEach((lz) => rod(g, 0.35, 2.4, 0xeee7d5, lx, 1.1, lz)));
+    }
+    return { g, parts };
+  }
+
+  function makeGather(key) {
+    const g = new THREE.Group();
+    if (key === 'forest') {
+      const t = makeTree(0.85); g.add(t);
+    } else if (key === 'quarry') {
+      put(g, new THREE.DodecahedronGeometry(3.2, 0), mat(0x9aa7a2), 0, 2.6, 0);
+      put(g, new THREE.DodecahedronGeometry(2, 0), mat(0xb4beb6), 3, 1.7, 1.4);
+    } else if (key === 'coal') {
+      put(g, new THREE.DodecahedronGeometry(3, 0), mat(0x4d4a48), 0, 2.3, 0);
+      put(g, new THREE.DodecahedronGeometry(2, 0), mat(0x353332), 2.6, 1.5, -1);
+      rod(g, 0.5, 6, 0x8a5a32, -3.2, 3, 0);
+    } else {
+      put(g, new THREE.DodecahedronGeometry(3, 0), mat(0xa9b6bc, { flatShading: true }), 0, 2.4, 0);
+      ball(g, 0.8, 0xc9873f, 1.6, 3.2, 1.5);
+      rod(g, 0.5, 6, 0x8a5a32, -3, 3, 0);
+    }
+    const glow = ring(g, 4.6, 0xffd766, 0, 1.2, 0, 0.28);
+    glow.visible = false;
+    g.userData.glow = glow;
+    return g;
+  }
+
+  function makeCrop(cropKey, ready) {
+    const g = new THREE.Group();
+    const color = CROP_COLORS[cropKey] || 0x9fd06d;
+    for (let i = 0; i < 3; i++) {
+      const x = (i - 1) * 5;
+      rod(g, 0.35, 5, 0x5f9a58, x, 2.5, 0);
+      ball(g, 1.5, color, x, 5.2, 0).scale.set(1, 0.85, 1);
+      if (cropKey === 'sunflower') {
+        ball(g, 0.9, 0x8b5a2c, x, 5.3, 1);
+        const petals = ring(g, 1.9, 0xf3c744, x, 5.3, 1, 0.45);
+        petals.rotation.x = 0;
+      }
+    }
+    if (ready) {
+      const halo = ring(g, 6, 0xffe08a, 0, 0.8, 0, 0.3);
+      halo.userData.ready = true;
+    }
+    return g;
+  }
+
+  function makeCottageSign(name) {
+    const n = document.createElement('div');
+    n.className = 'farm-label house-label';
+    n.textContent = name;
+    overlay.appendChild(n);
+    return n;
+  }
+
+  function ensureGroup(it) {
+    if (groups.has(it.id)) return groups.get(it.id);
+    let g;
+    let pick = null;
+    if (it.type === 'plot') {
+      g = new THREE.Group();
+      box(g, 84, 3, 64, 0xd8b07a, 0, 1.5, 0, { receive: true });
+      box(g, 72, 1, 52, 0xc79a64, 0, 3.2, 0, { cast: false });
+      pick = g.children[0];
+    } else if (it.type === 'gather') {
+      g = makeGather(it.gather.key);
+      pick = g.children[0];
+    } else if (it.type === 'animal') {
+      g = makeAnimal(it.animal.key).g;
+      g.scale.setScalar(CHAR_SCALE);
+      pick = g.children[0];
+    } else if (it.type === 'worker') {
+      const person = makePerson(SHIRTS[it.worker.key] || 0x78a77b, it.worker.key, true);
+      g = person.g;
+      g.scale.setScalar(CHAR_SCALE);
+      g.userData.person = person;
+      pick = g.children[0];
+    } else if (it.type === 'house') {
+      // 家そのものは静的オブジェクトとして描画しているので、当たり判定とラベルだけを持つ
+      g = new THREE.Group();
+      const idx = HOUSES.findIndex((h) => h.key === it.house.key);
+      pick = idx >= 0 ? cottages[idx].children[0] : null;
+    } else if (it.type === 'workshop') {
+      g = new THREE.Group();
+      g.userData.base = new THREE.Group();
+      g.userData.built = makeCottage('workshop');
+      g.userData.built.visible = false;
+      flatPatch(g.userData.base, 100, 86, 0xf2e5c9, 0, 0, 10, 1.2);
+      box(g.userData.base, 3, 8, 3, 0xa97948, -46, 4, -34);
+      box(g.userData.base, 3, 8, 3, 0xa97948, 46, 4, -34);
+      box(g.userData.base, 3, 8, 3, 0xa97948, -46, 4, 34);
+      box(g.userData.base, 3, 8, 3, 0xa97948, 46, 4, 34);
+      g.add(g.userData.base, g.userData.built);
+      pick = g.userData.base.children[0];
+    }
+    if (!g) return null;
+    g.position.set(it.x, 0, it.y);
+    scene.add(g);
+    if (pick) { pick.userData.itemId = it.id; }
+    g.userData.pick = pick;
+    groups.set(it.id, g);
+    if (!labels.has(it.id)) {
+      const n = document.createElement('div');
+      n.className = 'farm-label';
+      if (it.type === 'house') n.className += ' house-label';
+      if (it.type === 'animal') n.className += ' animal-label';
+      if (it.type === 'worker') n.className += ' worker-label';
+      n.textContent = '';
+      overlay.appendChild(n);
+      labels.set(it.id, n);
+    }
+    return g;
+  }
+
+  function syncDynamic() {
+    pickables.length = 0;
+    const ids = new Set(interactables.map((it) => it.id));
+    groups.forEach((g, id) => {
+      if (!ids.has(id) && !id.startsWith('building-')) {
+        scene.remove(g);
+        groups.delete(id);
+        const n = labels.get(id);
+        if (n) { n.remove(); labels.delete(id); }
+      }
+    });
+    interactables.forEach((it) => {
+      const g = ensureGroup(it);
+      if (!g) return;
+      const a = anim.get(it.id) || { phase: 0 };
+      if (it.type === 'plot') {
+        const sig = `${it.plot.crop || '-'}:${it.plot.ready ? 1 : 0}`;
+        if (g.userData.cropSig !== sig) {
+          if (g.userData.cropGroup) g.remove(g.userData.cropGroup);
+          g.userData.cropGroup = it.plot.crop ? makeCrop(it.plot.crop, it.plot.ready) : null;
+          if (g.userData.cropGroup) g.add(g.userData.cropGroup);
+          g.userData.cropSig = sig;
+        }
+        if (g.userData.cropGroup) g.userData.cropGroup.rotation.z = Math.sin(nowMs / 520 + a.phase) * 0.035;
+      } else if (it.type === 'gather') {
+        if (g.userData.glow) g.userData.glow.visible = !!it.gather.ready && !it.gather.locked;
+      } else if (it.type === 'animal' || it.type === 'worker') {
+        const label = labels.get(it.id);
+        if (label) {
+          const name = it.type === 'animal' ? (it.animal.nickname || it.animal.name) : it.worker.name;
+          const mark = it.type === 'animal' ? (it.animal.ready ? it.animal.product_emoji || '✨' : '') : (it.worker.ready ? '✨' : '');
+          label.textContent = `${name}${mark ? ' ' + mark : ''}`;
+          label.classList.toggle('ready', !!it.animal?.ready || !!it.worker?.ready);
+        }
+      } else if (it.type === 'house') {
+        const label = labels.get(it.id);
+        if (label) label.textContent = it.house.name;
+      } else if (it.type === 'workshop') {
+        g.userData.base.visible = !workshopBuilt;
+        g.userData.built.visible = workshopBuilt;
+        const label = labels.get(it.id);
+        if (label) label.textContent = workshopBuilt ? '🔧 道具工房' : '🚧 工房 予定地';
+      }
+      if (g.userData.pick) pickables.push(g.userData.pick);
+    });
+    scenery.forEach((b, i) => {
+      const id = `building-${b.key}-${i}`;
+      if (!groups.has(id)) {
+        const g = makeCottage(['barn', 'pond', 'windmill', 'barn'][i % 4]);
+        const spot = BUILDING_SPOTS[i % BUILDING_SPOTS.length];
+        g.position.set(spot[0], 0, spot[1]);
+        g.scale.setScalar(0.9);
+        scene.add(g);
+        groups.set(id, g);
+      }
+    });
+    groups.forEach((g, id) => {
+      if (id.startsWith('building-') && !scenery.some((b, i) => `building-${b.key}-${i}` === id)) {
+        scene.remove(g); groups.delete(id);
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------- データと判定
+  function clampToWorld(pos) {
+    return { x: Math.max(12, Math.min(WORLD.w - 12, pos.x)), y: Math.max(12, Math.min(WORLD.h - 12, pos.y)) };
+  }
+  function areaAt(pos) {
+    for (let i = ZONES.length - 1; i >= 0; i--) {
+      const z = ZONES[i];
+      if (pos.x >= z.x && pos.x <= z.x + z.w && pos.y >= z.y && pos.y <= z.y + z.h) return z.key;
+    }
+    return 'plaza';
+  }
+  function refreshArea() {
+    const next = areaAt(player);
+    if (next !== currentArea) { currentArea = next; if (areaListener) areaListener(next); }
+  }
+  function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+  function itemPos(it) {
+    const a = anim.get(it.id);
+    if (!a) return { x: it.x, y: it.y };
+    if (it.type === 'animal') {
+      const hop = a.happy > 0 ? Math.abs(Math.sin((1.4 - a.happy) * 12)) * 5 : 0;
+      return { x: it.x + a.ox, y: it.y + a.oy + Math.sin(nowMs / 350 + a.phase) * 2 - hop };
+    }
+    if (it.type === 'worker') return { x: it.x + a.ox, y: it.y + a.oy };
+    if (it.type === 'gather') return { x: it.x, y: it.y + (a.oy || 0) };
+    return { x: it.x, y: it.y };
+  }
+
+  function buildInteractables(data) {
+    const items = [];
+    const accountId = state.account.id;
+    workshopBuilt = !!data.workshop_built;
+    const workshopCatalog = (data.catalog.buildings || []).find((b) => b.key === 'workshop');
+    const costText = workshopCatalog
+      ? `${workshopCatalog.cost.points || 0}pt` + Object.entries(workshopCatalog.cost)
+        .filter(([k]) => k !== 'points').map(([k, v]) => ` / ${k}:${v}`).join('')
+      : '250pt / 資材';
+    items.push({
+      id: 'workshop', type: 'workshop', x: WORKSHOP_SPOT.x, y: WORKSHOP_SPOT.y, r: 66,
+      title: workshopBuilt ? '🔧 道具工房' : '🚧 道具工房の予定地',
+      info: workshopBuilt ? '工房で 上位道具を 開発できます。レシピを 見にいきましょう！' : '資材を ためて 工房を 建てると、上位道具を 開発できます。',
+      detail: workshopBuilt ? '開発できる道具は 下の「道具工房」パネルへ' : `必要: ${costText}`,
+      actions: workshopBuilt
+        ? [{ label: '工房を開く', primary: true, run: () => { if (workshopListener) workshopListener(); } }]
+        : [
+          { label: `工房を建てる（${costText}）`, primary: true, run: () => farmPost('/api/farm/buy-building', { account_id: accountId, building: 'workshop' }) },
+          { label: 'レシピを見る', run: () => { if (workshopListener) workshopListener(); } },
+        ],
+    });
+    const cols = 6, plotW = 92, plotH = 72, startX = 40, startY = 90;
+    data.plots.filter((p) => p.unlocked).forEach((plot, i) => {
+      const x = startX + (i % cols) * (plotW + 14) + plotW / 2;
+      const y = startY + Math.floor(i / cols) * (plotH + 14) + plotH / 2;
+      const actions = [];
+      if (!plot.crop) actions.push({ label: 'たねを植える', primary: true, run: () => farmPost('/api/farm/plant', { account_id: accountId, plot: plot.index, crop: state.selectedCrop }) });
+      else if (plot.ready) actions.push({ label: '収穫する', primary: true, run: () => farmPost('/api/farm/harvest', { account_id: accountId, plot: plot.index }) });
+      items.push({
+        id: `plot-${plot.index}`, type: 'plot', x, y, w: plotW, h: plotH, r: 52, plot,
+        title: `畑 ${plot.index + 1}`,
+        info: !plot.crop ? '空き畑です。たねを植えられます。' : plot.ready ? `${plot.emoji} ${plot.name} が収穫できます！` : `${plot.emoji} ${plot.name} 育成中`,
+        detail: !plot.crop ? `選択中のたね: ${state.selectedCrop}` : plot.ready ? `${resLabel(plot.resource)}+${plot.yield || 0}` : `あと ${plot.remaining} 秒`,
+        actions,
+      });
+    });
+    (data.gathers || []).forEach((g, i) => {
+      const x = 150 + (i % 2) * 300;
+      const y = 630 + Math.floor(i / 2) * 190;
+      const locked = !!g.locked;
+      items.push({
+        id: `gather-${g.key}`, type: 'gather', x, y, r: 42, gather: g,
+        title: `${g.emoji} ${g.name}`,
+        info: locked ? `🔒 ${g.required_tool_name || '道具'} が必要` : g.ready ? `${g.resource_name}を集められます` : `あと ${g.remaining} 秒`,
+        detail: `${g.resource_name}+${g.yield}`,
+        actions: [{ label: locked ? '道具が必要' : g.ready ? '集める' : '準備中', primary: g.ready, disabled: !g.ready || locked, run: () => farmPost('/api/farm/gather', { account_id: accountId, spot: g.key }) }],
+      });
+    });
+    (data.animals || []).forEach((a, i) => {
+      const x = 880 + (i % 3) * 130;
+      const y = 220 + Math.floor(i / 3) * 130;
+      const feedable = ['vegetable', 'fruit', 'carrot', 'feed'];
+      const feedRes = feedable.find((k) => ((data.inventory || {})[k] || 0) > 0) || 'vegetable';
+      items.push({
+        id: `animal-${a.id}`, type: 'animal', x, y, r: 34, animal: a,
+        title: `${a.emoji} ${a.nickname || a.name}`,
+        info: a.ready ? `${a.product_emoji} ${a.product} がとれます` : `満腹度 ${Number(a.fullness || 0)}% / ${Number(a.fullness_need || 80)}%`,
+        detail: `なかよし度 ${a.bond ?? 0} ・ えさ: ${resLabel(feedRes)}`,
+        actions: [
+          { label: 'えさをあげる', primary: !a.ready, run: () => farmPost('/api/farm/feed-animal', { account_id: accountId, animal_id: a.id, resource: feedRes, amount: 1 }) },
+          { label: a.ready ? '集める' : 'まだ', primary: a.ready, disabled: !a.ready, run: () => farmPost('/api/farm/collect-animal', { account_id: accountId, animal_id: a.id }) },
+        ],
+      });
+    });
+    HOUSES.forEach((house) => {
+      items.push({
+        id: `house-${house.key}`, type: 'house', house, x: house.x, y: house.y, r: 54,
+        title: `🏠 ${house.name}`,
+        info: 'あたたかい お部屋です。ドアを クリックすると 中へ 入れます。',
+        detail: 'お部屋では ひとやすみ したり、ねこに あいさつ できます',
+        actions: [{ label: 'お部屋に入る', primary: true, run: () => { if (houseListener) houseListener(house.key); } }],
+      });
+    });
+    (data.workers || []).forEach((w, i) => {
+      const x = 1400 + (i % 2) * 150;
+      const y = 230 + Math.floor(i / 2) * 150;
+      const actions = [];
+      if (!w.hired) actions.push({ label: '雇う', primary: true, run: () => farmPost('/api/farm/hire-worker', { account_id: accountId, worker_key: w.key }) });
+      else actions.push({ label: w.ready ? '受け取る' : 'はたらき中', primary: w.ready, disabled: !w.ready, run: () => farmPost('/api/farm/collect-worker', { account_id: accountId, worker_key: w.key }) });
+      items.push({
+        id: `worker-${w.key}`, type: 'worker', x, y, r: 34, worker: w,
+        title: `${w.emoji} ${w.name}`,
+        info: !w.hired ? '出会った人。雇えます' : w.ready ? '仕事完了！' : `あと ${w.remaining} 秒`,
+        detail: w.hired ? '' : '雇用コストは下のカードでも確認できます',
+        actions,
+      });
+    });
+    interactables = items;
+    scenery = [];
+    (data.buildings || []).forEach((b) => {
+      for (let i = 0; i < Math.min(3, Number(b.count || 0)); i++) scenery.push(b);
+    });
+    items.forEach((it) => {
+      if (!anim.has(it.id)) {
+        anim.set(it.id, {
+          ox: 0, oy: 0, vx: (Math.random() - 0.5) * 20, vy: (Math.random() - 0.5) * 20,
+          phase: Math.random() * Math.PI * 2, nextDir: Math.random() * 2,
+          blink: 0, blinkAt: 1 + Math.random() * 2, happy: 0, wave: 0, facing: 1,
+          greetAt: 0, lastFullness: null, lastBond: null, lastHired: null, wasReady: null,
+        });
+      }
+    });
+    syncReactions();
+    if (selected) {
+      const fresh = items.find((it) => it.id === selected.id);
+      if (fresh && dist(player, itemPos(fresh)) < fresh.r + 40) showPanel(fresh);
+      else { selected = null; hidePanel(); }
+    }
+  }
+
+  function syncReactions() {
+    interactables.forEach((it) => {
+      const a = anim.get(it.id);
+      if (!a) return;
+      if (it.type === 'plot') {
+        const ready = !!it.plot.ready;
+        if (a.wasReady === false && ready) burst(it.x, it.y, ['✨', '🌱', '⭐'], 4);
+        a.wasReady = ready;
+      } else if (it.type === 'animal') {
+        const fullness = Number(it.animal.fullness || 0);
+        const ready = !!it.animal.ready;
+        if (a.lastFullness == null) {
+          if (nowMs > 2000) { a.happy = 1.1; say(it.x, it.y, '👋 はじめまして！', 'pink'); }
+        } else if (fullness > a.lastFullness) {
+          a.happy = 1.4; say(it.x, it.y, '💛 ありがとう！', 'pink'); burst(it.x, it.y, ['💛', '♥', '✨'], 6);
+        } else if (a.wasReady === false && ready) {
+          a.happy = 1.2; say(it.x, it.y, `${it.animal.product_emoji || '✨'} とれたよ！`, 'happy'); burst(it.x, it.y, ['🎉', '✨', '♪'], 5);
+        }
+        const bond = Number(it.animal.bond || 0);
+        if (a.lastBond != null && bond > a.lastBond) {
+          a.happy = 1.3; say(it.x, it.y, '💛 なかよし！', 'pink'); burst(it.x, it.y, ['💛', '♥'], 4);
+        }
+        a.lastBond = bond; a.lastFullness = fullness; a.wasReady = ready;
+      } else if (it.type === 'worker') {
+        const ready = !!it.worker.ready, hired = !!it.worker.hired;
+        if (a.lastHired == null) {
+          if (nowMs > 2000) { a.wave = 1.2; say(it.x, it.y, '👋 はじめまして！', 'happy'); }
+        } else if (a.lastHired === false && hired) {
+          a.happy = 1.3; say(it.x, it.y, 'よろしくね！', 'happy'); burst(it.x, it.y, ['🤝', '✨'], 5);
+        }
+        if (a.wasReady === false && ready) { a.wave = 1.4; say(it.x, it.y, '🎉 できたよ！', 'happy'); burst(it.x, it.y, ['✨', '👏'], 4); }
+        a.lastHired = hired; a.wasReady = ready;
+      } else if (it.type === 'gather') {
+        const ready = !!it.gather.ready;
+        if (a.wasReady === false && ready) burst(it.x, it.y, ['✨', '💫'], 3);
+        a.wasReady = ready;
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------- 吹き出し・演出
+  function say(x, y, text, tone = 'white') {
+    const node = document.createElement('div');
+    node.className = `farm-bubble ${tone}`;
+    node.textContent = text;
+    overlay.appendChild(node);
+    bubbles.push({ x, y: y - 40, life: 2.6, node });
+    if (bubbles.length > 8) { const old = bubbles.shift(); old.node.remove(); }
+  }
+  function burst(x, y, emojis, count = 5) {
+    for (let i = 0; i < count; i++) {
+      const node = document.createElement('div');
+      node.className = 'farm-particle';
+      node.textContent = emojis[i % emojis.length];
+      overlay.appendChild(node);
+      particles.push({
+        x: x + (Math.random() - 0.5) * 34, y: y + (Math.random() - 0.5) * 18,
+        vx: (Math.random() - 0.5) * 40, vy: -28 - Math.random() * 48,
+        life: 0.9 + Math.random() * 0.6, rot: Math.random() * 360, spin: (Math.random() - 0.5) * 220, node,
+      });
+    }
+    if (particles.length > 70) particles.splice(0, particles.length - 70).forEach((p) => p.node.remove());
+  }
+
+  function hidePanel() { panel.classList.add('hidden'); panel.innerHTML = ''; delete panel.dataset.itemId; }
+  function showPanel(item) {
+    selected = item;
+    if (panel.dataset.itemId !== item.id) {
+      panel.dataset.itemId = item.id;
+      panel.innerHTML = '';
+      panel.appendChild(el('h3', '', item.title));
+      panel.appendChild(el('p', '', item.info || ''));
+      if (item.detail) panel.appendChild(el('p', '', item.detail));
+      const actions = el('div', 'actions');
+      (item.actions || []).forEach((a) => {
+        const btn = el('button', 'small-btn' + (a.primary ? ' sub' : ''));
+        btn.type = 'button'; btn.textContent = a.label; btn.disabled = !!a.disabled;
+        btn.addEventListener('click', () => a.run());
+        actions.appendChild(btn);
+      });
+      const close = el('button', 'small-btn');
+      close.type = 'button'; close.textContent = 'とじる';
+      close.addEventListener('click', () => { selected = null; hidePanel(); });
+      actions.appendChild(close);
+      panel.appendChild(actions);
+      panel.classList.remove('hidden');
+    }
+  }
+
+  // ---------------------------------------------------------------- 更新・描画
+  function updateCharacter(it, a) {
+    const g = groups.get(it.id);
+    if (!g) return;
+    const pos = itemPos(it);
+    g.position.set(pos.x, 0, pos.y);
+    const t = nowMs / 1000 + a.phase;
+    const happy = a.happy > 0;
+    const working = !!it.worker?.hired && !it.worker?.ready;
+    const wave = a.wave > 0 ? 1 + Math.sin(t * 22) * 0.35 : 0;
+    const swing = working ? Math.sin(t * 7) * 0.9 : Math.sin(t * 2) * 0.16;
+    if (it.type === 'animal') {
+      const hop = it.animal.key === 'rabbit' ? Math.abs(Math.sin(t * 2.6)) * 0.5 + (happy ? Math.abs(Math.sin(t * 12)) * 0.6 : 0) : (happy ? Math.abs(Math.sin(t * 10)) * 0.5 : 0);
+      g.position.y = hop;
+      g.rotation.y = a.facing < 0 ? -Math.PI / 2 : Math.PI / 2;
+      const p = g.children[0];
+      if (p && p.scale) p.scale.y = 1 + Math.sin(t * 2) * 0.025;
+      const first = g.children[0];
+      if (first && first.userData) {
+        // 子グループ（headPivot / ear / tail）をアニメーション
+        g.traverse((o) => {
+          if (o.type !== 'Group' || o === g) return;
+          if (o.children.some((c) => c.geometry?.type === 'SphereGeometry') && o.position.y > 2.5) {
+            if (it.animal.key === 'chicken') o.rotation.x = Math.sin(t * 2.1) * 0.28 + (happy ? Math.sin(t * 14) * 0.25 : 0);
+            else o.rotation.z = Math.sin(t * 5) * 0.25 + (happy ? Math.sin(t * 12) * 0.3 : 0);
+          }
+        });
+      }
+      if (it.animal.key === 'cow') g.children.forEach((o) => { if (o.type === 'Group') o.rotation.z = Math.sin(t * 4) * 0.35 + (happy ? Math.sin(t * 14) * 0.4 : 0); });
+    } else if (it.type === 'worker') {
+      g.rotation.y = a.facing < 0 ? -0.7 : 0.7;
+      g.position.y = Math.sin(t * 2) * 0.12;
+      const person = g.userData.person;
+      if (person) {
+        person.armL.rotation.x = working ? -0.4 + Math.sin(t * 7) * 0.3 : 0.12 + Math.sin(t * 2) * 0.1;
+        person.armR.rotation.x = working ? 0.6 + Math.sin(t * 7) * 0.8 : -wave * 1.2 + Math.sin(t * 2) * 0.1;
+        person.legL.rotation.x = working ? Math.sin(t * 7) * 0.3 : Math.sin(t * 2) * 0.08;
+        person.legR.rotation.x = -person.legL.rotation.x;
+        person.eyeL.scale.y = a.blink > 0 ? 0.15 : 1;
+        person.eyeR.scale.y = person.eyeL.scale.y;
+      }
+    }
+  }
+
+  function updatePlayer(dt) {
+    player.step += (player.moving ? 10 : 2) * dt;
+    player.blinkAt -= dt;
+    if (player.blinkAt <= 0) { player.blink = 0.12; player.blinkAt = 2 + Math.random() * 3; }
+    if (player.blink > 0) player.blink -= dt;
+    if (player.cheer > 0) player.cheer -= dt;
+    if (player.wave > 0) player.wave -= dt;
+    if (keys.size) {
+      let kx = 0, ky = 0;
+      keys.forEach((k) => { kx += keyDirs[k][0]; ky += keyDirs[k][1]; });
+      const len = Math.hypot(kx, ky) || 1;
+      player.tx = player.x + kx / len * 120;
+      player.ty = player.y + ky / len * 120;
+      keyWalking = true;
+    } else if (keyWalking) { player.tx = player.x; player.ty = player.y; keyWalking = false; }
+    const dx = player.tx - player.x, dy = player.ty - player.y;
+    const d = Math.hypot(dx, dy);
+    if (d > 2) {
+      player.moving = true;
+      const step = Math.min(d, player.speed * dt);
+      player.x += dx / d * step; player.y += dy / d * step;
+      player.facing = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+    } else player.moving = false;
+  }
+
+  const keyDirs = {
+    ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0],
+    w: [0, -1], s: [0, 1], a: [-1, 0], d: [1, 0],
+  };
+
+  function updateCamera(dt) {
+    const halfW = VIEW_H * aspect / 2;
+    const tx = Math.max(halfW, Math.min(WORLD.w - halfW, player.x));
+    const minZ = Math.max(0, CAM_AHEAD - CAM_MARGIN);
+    const maxZ = Math.min(WORLD.h, WORLD.h - CAM_BEHIND + CAM_MARGIN);
+    const tz = Math.max(minZ, Math.min(maxZ, player.y));
+    const f = Math.min(1, dt * 5);
+    camCenter.x += (tx - camCenter.x) * f;
+    camCenter.z += (tz - camCenter.z) * f;
+    camera.position.set(camCenter.x, CAM_HEIGHT, camCenter.z + CAM_BACK);
+    camera.lookAt(camCenter.x, CAM_LOOK_Y, camCenter.z - CAM_LOOK_AHEAD);
+    camera.updateMatrixWorld();
+    sunRig.position.set(camCenter.x, 0, camCenter.z);
+  }
+
+  const projected = new THREE.Vector3();
+  function project(x, y, z) {
+    projected.set(x, y, z).project(camera);
+    const sx = canvas.clientWidth / 960 || 1;
+    const sy = canvas.clientHeight / 540 || 1;
+    return { x: (projected.x * 0.5 + 0.5) * 960 * sx, y: (-projected.y * 0.5 + 0.5) * 540 * sy, ok: projected.z < 1 };
+  }
+
+  function drawMinimap() {
+    if (!minimap) return;
+    const ctx = minimap.getContext('2d');
+    const w = minimap.width, h = minimap.height;
+    const sx = w / WORLD.w, sy = h / WORLD.h;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = 'rgba(255,255,255,.92)'; ctx.fillRect(0, 0, w, h);
+    ZONES.forEach((z) => {
+      ctx.fillStyle = `#${z.color.toString(16).padStart(6, '0')}`;
+      ctx.fillRect(z.x * sx, z.y * sy, z.w * sx, z.h * sy);
+    });
+    ctx.strokeStyle = '#86cfe4'; ctx.lineWidth = 5;
+    ctx.beginPath();
+    riverPoints.forEach((p, i) => { if (i) ctx.lineTo(p.x * sx, p.z * sy); else ctx.moveTo(p.x * sx, p.z * sy); });
+    ctx.stroke();
+    ctx.fillStyle = '#8ad2e6';
+    ctx.beginPath(); ctx.ellipse(lakeX * sx, lakeZ * sy, 58 * sx, 41 * sy, 0, 0, Math.PI * 2); ctx.fill();
+    const halfW = VIEW_H * aspect / 2;
+    ctx.strokeStyle = '#e67e22'; ctx.lineWidth = 2;
+    ctx.strokeRect((camCenter.x - halfW) * sx, (camCenter.z - CAM_AHEAD) * sy, halfW * 2 * sx, (CAM_AHEAD + CAM_BEHIND) * sy);
+    ctx.fillStyle = '#2f6fd0';
+    ctx.beginPath(); ctx.arc(player.x * sx, player.y * sy, 4, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#556'; ctx.font = 'bold 10px sans-serif'; ctx.fillText('マップ', 5, 11);
+  }
+
+  function syncOverlay() {
+    labels.forEach((node, id) => {
+      const it = interactables.find((x) => x.id === id);
+      if (!it || state.view !== 'farm') { node.style.display = 'none'; return; }
+      const p = itemPos(it);
+      const h = it.type === 'house' ? 20 : (it.type === 'animal' || it.type === 'worker') ? 16 : 7;
+      const pos = project(p.x, h, p.y);
+      node.style.display = pos.ok ? '' : 'none';
+      node.style.transform = `translate(-50%, -50%) translate(${pos.x}px, ${pos.y}px)`;
+      if (it.type === 'plot' && it.plot.crop && !it.plot.ready) node.textContent = `あと ${it.plot.remaining}s`;
+      else if (it.type === 'plot' && it.plot.ready) node.textContent = '収穫OK！';
+      else if (it.type === 'plot') node.textContent = '＋';
+    });
+    bubbles.forEach((b) => {
+      const pos = project(b.x, 18, b.y);
+      b.node.style.opacity = String(Math.min(1, b.life / 0.45));
+      b.node.style.transform = `translate(-50%, -50%) translate(${pos.x}px, ${pos.y}px)`;
+    });
+    particles.forEach((p) => {
+      const pos = project(p.x, 16 + Math.max(0, -p.vy * 0.05), p.y);
+      p.node.style.opacity = String(Math.min(1, p.life / 0.4));
+      p.node.style.transform = `translate(-50%, -50%) translate(${pos.x}px, ${pos.y}px) rotate(${p.rot}deg)`;
+    });
+    drawMinimap();
+  }
+
+  function updateObjects(dt) {
+    // 主人公
+    const bob = player.moving ? Math.sin(player.step * 2) * 0.18 : Math.sin(nowMs / 650) * 0.08;
+    const jump = player.cheer > 0 ? Math.abs(Math.sin((0.7 - player.cheer) * 16)) * 1.4 : 0;
+    playerGroup.position.set(player.x, bob + jump, player.y);
+    playerGroup.rotation.y = player.facing === 'left' ? -Math.PI / 2 : player.facing === 'right' ? Math.PI / 2 : player.facing === 'up' ? Math.PI : 0;
+    const swing = player.moving ? Math.sin(player.step * 2) * 0.6 : Math.sin(nowMs / 800) * 0.08;
+    playerParts.armL.rotation.x = swing + (player.wave > 0 ? -1.4 + Math.sin(nowMs / 90) * 0.4 : 0);
+    playerParts.armR.rotation.x = -swing - (player.wave > 0 ? 1.4 + Math.sin(nowMs / 90) * 0.4 : 0);
+    playerParts.legL.rotation.x = -swing; playerParts.legR.rotation.x = swing;
+    playerParts.eyeL.scale.y = player.blink > 0 ? 0.15 : 1;
+    playerParts.eyeR.scale.y = playerParts.eyeL.scale.y;
+
+    interactables.forEach((it) => {
+      const a = anim.get(it.id);
+      if (!a) return;
+      if (a.happy > 0) a.happy -= dt;
+      if (a.wave > 0) a.wave -= dt;
+      a.blinkAt -= dt;
+      if (a.blinkAt <= 0) { a.blink = 0.12; a.blinkAt = 1.8 + Math.random() * 3; }
+      if (a.blink > 0) a.blink -= dt;
+      const pos = itemPos(it);
+      const isActor = it.type === 'animal' || it.type === 'worker';
+      if (isActor && !player.moving && dist(player, pos) < it.r + 32 && nowMs > a.greetAt) {
+        a.greetAt = nowMs + 15000 + Math.random() * 8000;
+        a.wave = 1.5; player.wave = 0.8;
+        const lines = it.type === 'animal'
+          ? (PERSONALITY_LINES[it.animal?.personality] || PERSONALITY_LINES.genki)
+          : it.worker?.ready
+            ? ['これ もっていってね！', 'やった！ できたよ', 'おつかれさま！']
+            : (WORKER_LINES[it.worker.key] || ['こんにちは！', 'がんばってるよ']);
+        say(pos.x, pos.y, lines[Math.floor(Math.random() * lines.length)], it.type === 'animal' ? 'pink' : 'white');
+      }
+      if (it.type === 'animal') {
+        a.nextDir -= dt;
+        if (a.nextDir <= 0) {
+          a.vx = (Math.random() - 0.5) * 26; a.vy = (Math.random() - 0.5) * 18;
+          a.nextDir = 1.2 + Math.random() * 2.2;
+        }
+        const bond = Number(it.animal?.bond || 0);
+        const px = player.x - it.x, py = player.y - it.y;
+        const pd = Math.hypot(px, py);
+        if (bond >= 6 && pd > 56 && pd < 170) { a.vx += px / pd * 22 * dt; a.vy += py / pd * 16 * dt; }
+        a.vx = Math.max(-32, Math.min(32, a.vx)); a.vy = Math.max(-24, Math.min(24, a.vy));
+        if (Math.abs(a.vx) > 3) a.facing = a.vx > 0 ? 1 : -1;
+        a.ox += a.vx * dt; a.oy += a.vy * dt;
+        const limit = 18 + Math.min(40, bond * 2);
+        a.ox = Math.max(-limit, Math.min(limit, a.ox)); a.oy = Math.max(-limit, Math.min(limit, a.oy));
+        if (Math.abs(a.ox) >= limit) a.vx *= -0.8;
+        if (Math.abs(a.oy) >= limit) a.vy *= -0.8;
+      } else if (it.type === 'worker') {
+        a.ox = Math.sin(nowMs / 900 + a.phase) * 3;
+        a.oy = Math.sin(nowMs / 700 + a.phase) * 2;
+      } else if (it.type === 'gather') {
+        a.oy = it.gather?.ready ? Math.sin(nowMs / 280 + a.phase) * 3 : 0;
+      }
+      if (isActor) updateCharacter(it, a);
+    });
+
+    clouds.forEach((c, i) => {
+      c.position.x += c.userData.speed * dt;
+      if (c.position.x > WORLD.w + 200) c.position.x = -200;
+      c.position.y = 150 + Math.sin(nowMs / 2400 + i) * 5;
+    });
+    ripples.forEach((r) => {
+      const s = 1 + Math.sin(nowMs / 1100 + r.userData.phase) * 0.14;
+      r.scale.x = s; r.scale.y = (r.userData.baseY ?? 1) * s;
+    });
+    cottages.forEach((c, i) => {
+      (c.userData.smoke || []).forEach((p, j) => {
+        const phase = ((nowMs / 1600 + j * 0.33 + i * 0.2) % 1);
+        p.position.y = 19 + phase * 9;
+        p.position.x = 5.4 + phase * 3;
+        p.material.opacity = (1 - phase) * 0.45;
+      });
+    });
+
+    for (let i = bubbles.length - 1; i >= 0; i--) {
+      bubbles[i].life -= dt; bubbles[i].y -= dt * 9;
+      if (bubbles[i].life <= 0) { bubbles[i].node.remove(); bubbles.splice(i, 1); }
+    }
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life -= dt; p.vy += 45 * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.rot += p.spin * dt;
+      if (p.life <= 0) { p.node.remove(); particles.splice(i, 1); }
+    }
+
+    if (selected) {
+      const it = interactables.find((x) => x.id === selected.id);
+      if (it && dist(player, itemPos(it)) < it.r + 28) showPanel(it);
+    }
+  }
+
+  const playerParts = makePerson(0x4f7cff, null, false, true);
+  const playerGroup = playerParts.g;
+  playerGroup.scale.setScalar(CHAR_SCALE);
+  playerGroup.position.set(player.x, 0, player.y);
+  scene.add(playerGroup);
+
+  function loop(ts) {
+    if (!lastTs) lastTs = ts;
+    const dt = Math.min(0.05, (ts - lastTs) / 1000);
+    lastTs = ts;
+    nowMs += dt * 1000;
+    updatePlayer(dt);
+    updateCamera(dt);
+    updateObjects(dt);
+    refreshArea();
+    renderer.render(scene, camera);
+    syncOverlay();
+    raf = requestAnimationFrame(loop);
+  }
+  function ensureLoop() { if (!raf) { lastTs = 0; raf = requestAnimationFrame(loop); } }
+
+  // ---------------------------------------------------------------- 入力
+  const raycaster = new THREE.Raycaster();
+  const ndc = new THREE.Vector2();
+  function castFrom(evt) {
+    const rect = canvas.getBoundingClientRect();
+    ndc.set(((evt.clientX - rect.left) / rect.width) * 2 - 1, -(((evt.clientY - rect.top) / rect.height) * 2 - 1));
+    raycaster.setFromCamera(ndc, camera);
+  }
+  function pointerToWorld(evt) {
+    castFrom(evt);
+    const hits = raycaster.intersectObject(ground, false);
+    if (hits.length) return { x: hits[0].point.x, y: hits[0].point.z };
+    return areaAt(player) ? { x: player.tx, y: player.ty } : { x: player.x, y: player.y };
+  }
+  function pickHit(pos) {
+    return interactables.find((it) => {
+      if (it.type === 'plot') return pos.x >= it.x - it.w / 2 && pos.x <= it.x + it.w / 2 && pos.y >= it.y - it.h / 2 && pos.y <= it.y + it.h / 2;
+      return dist(pos, itemPos(it)) < it.r;
+    });
+  }
+  function pointTo(rawPos) {
+    const pos = clampToWorld(rawPos);
+    player.tx = pos.x; player.ty = pos.y;
+    const hit = pickHit(pos);
+    if (hit) {
+      selected = hit;
+      if (dist(player, itemPos(hit)) < hit.r + 28) showPanel(hit);
+      else hidePanel();
+    } else { selected = null; hidePanel(); }
+  }
+  let pointerDown = false;
+  canvas.addEventListener('pointerdown', (evt) => {
+    if (state.view !== 'farm') return;
+    pointerDown = true;
+    canvas.setPointerCapture(evt.pointerId);
+    castFrom(evt);
+    const hits = raycaster.intersectObjects(pickables, false);
+    if (hits.length) {
+      const id = hits[0].object.userData.itemId;
+      const it = interactables.find((x) => x.id === id);
+      if (it) { pointTo(itemPos(it)); return; }
+    }
+    pointTo(pointerToWorld(evt));
+  });
+  canvas.addEventListener('pointermove', (evt) => {
+    if (!pointerDown || state.view !== 'farm') return;
+    const pos = clampToWorld(pointerToWorld(evt));
+    player.tx = pos.x; player.ty = pos.y;
+  });
+  canvas.addEventListener('pointerup', () => { pointerDown = false; });
+  canvas.addEventListener('pointerleave', () => { pointerDown = false; });
+  window.addEventListener('keydown', (evt) => {
+    if (state.view !== 'farm') return;
+    if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
+    const key = evt.key.length === 1 ? evt.key.toLowerCase() : evt.key;
+    if (keyDirs[key]) { keys.add(key); evt.preventDefault(); }
+  });
+  window.addEventListener('keyup', (evt) => {
+    const key = evt.key.length === 1 ? evt.key.toLowerCase() : evt.key;
+    keys.delete(key);
+  });
+  window.addEventListener('resize', () => {
+    const rect = canvas.getBoundingClientRect();
+    aspect = (rect.width || 960) / (rect.height || 540);
+    camera.left = -VIEW_H * aspect / 2; camera.right = VIEW_H * aspect / 2;
+    camera.top = VIEW_H / 2; camera.bottom = -VIEW_H / 2;
+    camera.updateProjectionMatrix();
+  });
+
+  // ---------------------------------------------------------------- 公開 API
+  function travelTo(areaKey) {
+    const target = AREA_TARGETS[areaKey];
+    if (!target) return;
+    player.x = player.tx = target.x; player.y = player.ty = target.y;
+    player.moving = false; selected = null; hidePanel();
+    camCenter.x = target.x; camCenter.z = target.y;
+    updateCamera(1);
+    const zone = ZONES.find((z) => z.key === areaKey);
+    if (zone) say(player.x, player.y - 34, `${zone.name} へ！`, 'happy');
+    player.cheer = 0.5;
+    refreshArea();
+    ensureLoop();
+  }
+  function updateFromFarm(data) { buildInteractables(data); syncDynamic(); ensureLoop(); }
+  function getSelectedPlot() {
+    if (!selected || selected.type !== 'plot') return null;
+    return selected.plot ? selected.plot.index : null;
+  }
+  function reactToAction(path, payload, result, before) {
+    const labels = {
+      '/api/farm/plant': ['🌱 うえたよ！', '🌱'], '/api/farm/harvest': ['とれたよ！', '✨'],
+      '/api/farm/gather': ['あつめたよ！', '💪'], '/api/farm/collect-animal': ['とれたよ！', '🎉'],
+      '/api/farm/feed-animal': ['たべるよ〜', '🍽️'], '/api/farm/buy-animal': ['あそぼ！', '🐾'],
+      '/api/farm/collect-worker': ['おつかれさま！', '👏'], '/api/farm/hire-worker': ['よろしくね！', '🤝'],
+      '/api/farm/buy-building': ['できたよ！', '🏠'], '/api/farm/buy-tool': ['手に入れた！', '🛠️'],
+      '/api/farm/develop-tool': ['開発できた！', '🔧'], '/api/farm/expand': ['ひろがった！', '🌻'],
+      '/api/farm/convert-feed': ['飼料にしたよ', '🌾'], '/api/farm/eat': ['おいしい！', '😋'],
+      '/api/farm/tool-action': ['やった！', '🔧'], '/api/farm/shop/buy': ['買えたよ！', '🛒'],
+    };
+    let [text, emoji] = labels[path] || ['よし！', '✨'];
+    if (path === '/api/farm/harvest' && before) {
+      const plot = (before.plots || []).find((p) => p.index === payload.plot);
+      if (plot && plot.emoji) text = `${plot.emoji} とれたよ！`;
+    } else if (path === '/api/farm/collect-animal' && before) {
+      const a = (before.animals || []).find((x) => x.id === payload.animal_id);
+      if (a) text = `${a.product_emoji || '✨'} とれたよ！`;
+    } else if (path === '/api/farm/gather' && before) {
+      const g = (before.gathers || []).find((x) => x.key === payload.spot);
+      if (g) text = `${g.emoji} あつめたよ！`;
+    }
+    say(player.x, player.y - 34, `${emoji} ${text}`, 'happy');
+    player.cheer = 0.7;
+    burst(player.x, player.y - 20, ['✨', '💫', '♪'], 5);
+    const targetId = path === '/api/farm/plant' || path === '/api/farm/harvest' ? `plot-${payload.plot}`
+      : path === '/api/farm/gather' ? `gather-${payload.spot}`
+        : path === '/api/farm/feed-animal' || path === '/api/farm/collect-animal' ? `animal-${payload.animal_id}`
+          : path === '/api/farm/hire-worker' || path === '/api/farm/collect-worker' ? `worker-${payload.worker_key}` : null;
+    const it = targetId && interactables.find((x) => x.id === targetId);
+    if (it) {
+      const pos = itemPos(it);
+      if (path === '/api/farm/plant') burst(pos.x, pos.y, ['🌱', '✨'], 4);
+      if (path === '/api/farm/harvest') burst(pos.x, pos.y, ['🍃', '✨'], 5);
+      if (path === '/api/farm/gather') burst(pos.x, pos.y, ['💨', '✨'], 5);
+      if (path === '/api/farm/feed-animal') burst(pos.x, pos.y, ['🍃', '💛'], 4);
+      if (path === '/api/farm/collect-animal') {
+        say(pos.x, pos.y, `${it.animal.product_emoji || '🥚'} どうぞ！`, 'pink');
+        const st = anim.get(targetId); if (st) st.happy = 1.2;
+      }
+      if (path === '/api/farm/hire-worker' || path === '/api/farm/collect-worker') {
+        say(pos.x, pos.y, path === '/api/farm/hire-worker' ? 'よろしくね！' : 'おつかれさま！', 'happy');
+        burst(pos.x, pos.y, ['✨', '👏', '🤝'], 5);
+        const st = anim.get(targetId); if (st) { st.happy = 1.3; st.wave = 1.4; }
+      }
+    }
+  }
+  function onEnter() {
+    say(player.x, player.y - 34, '🏡 ただいま！', 'happy');
+    burst(player.x, player.y - 20, ['✨', '🍀'], 4);
+    ensureLoop();
+  }
+
+  return {
+    updateFromFarm, hidePanel, getSelectedPlot, reactToAction, onEnter,
+    travelTo, setAreaListener(fn) { areaListener = fn; refreshArea(); },
+    setWorkshopListener(fn) { workshopListener = fn; },
+    setHouseListener(fn) { houseListener = fn; },
+  };
+}

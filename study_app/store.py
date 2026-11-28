@@ -772,6 +772,7 @@ class ProgressStore:
                 "grade": blueprint["grade"], "prereq": prereq,
                 "prereq_name": farm_catalog.TOOLS.get(prereq, {}).get("name", ""),
                 "cost": blueprint["cost"], "description": blueprint["description"],
+                "unlocks": blueprint.get("unlocks", []),
                 "unlock_label": blueprint.get("unlock_label", ""),
                 "owned": owned, "prereq_met": prereq_met,
             })
@@ -1056,6 +1057,27 @@ class ProgressStore:
             conn.execute("UPDATE farm_state SET exp = exp + 20 WHERE account_id = ?", (account_id,))
         return self.get_farm(account_id)
 
+    def buy_shop_resource(self, account_id: int, resource: str, amount: int = 1) -> Dict[str, Any]:
+        """たろうさんの いえで 石炭・鉄を ポイントだけで 買う。"""
+        if amount < 1:
+            raise ValueError("買う数は 1以上に してください")
+        offer = farm_catalog.SHOP_OFFERS.get(resource)
+        if not offer:
+            raise ValueError("その おかいものは ありません")
+        points = int(offer["cost"]["points"]) * amount
+        gained = int(offer["amount"]) * amount
+        with self.lock, self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            self._ensure_farm_state(conn, account_id)
+            self._spend(conn, account_id, points)
+            self._add_resource(conn, account_id, offer["resource"], gained)
+            conn.execute("UPDATE farm_state SET exp = exp + ? WHERE account_id = ?", (amount * 2, account_id))
+        data = self.get_farm(account_id)
+        data["event"] = {
+            "message": f"{offer['emoji']} {offer['name']} を {gained}こ 買った！（{points}pt つかった）"
+        }
+        return data
+
     def buy_tool(self, account_id: int, tool_key: str) -> Dict[str, Any]:
         with self.lock, self._connect() as conn:
             conn.row_factory = sqlite3.Row
@@ -1133,11 +1155,13 @@ class ProgressStore:
         with self.lock, self._connect() as conn:
             conn.row_factory = sqlite3.Row
             self._ensure_farm_state(conn, account_id)
-            # action -> required tool
+            # action -> required tool（工房で開発した道具も含める）
             required = None
-            for key, tool in farm_catalog.TOOLS.items():
+            tool_name = ""
+            for key, tool in list(farm_catalog.TOOLS.items()) + list(farm_catalog.TOOL_BLUEPRINTS.items()):
                 if action in tool.get("unlocks", []):
                     required = key
+                    tool_name = tool["name"]
                     break
             if not required:
                 raise ValueError("その動作は できません")
@@ -1146,7 +1170,6 @@ class ProgressStore:
                 (account_id, required),
             ).fetchone()
             if not has:
-                tool_name = farm_catalog.TOOLS[required]["name"]
                 raise ValueError(f"{tool_name} が必要です")
 
             message = ""
@@ -1191,6 +1214,47 @@ class ProgressStore:
                 self._add_resource(conn, account_id, "iron", 1)
                 conn.execute("UPDATE farm_state SET exp = exp + 5 WHERE account_id = ?", (account_id,))
                 message = "資材を加工して 鉄+1 を作った！（木材-3, 石-2）"
+            elif action == "chop_many":
+                self._add_resource(conn, account_id, "wood", 12)
+                conn.execute("UPDATE farm_state SET exp = exp + 8 WHERE account_id = ?", (account_id,))
+                message = "パワーオノで 木を どっさり！ 木材+12 を 手に入れた！"
+            elif action == "water_all":
+                state = conn.execute(
+                    "SELECT unlocked_plots FROM farm_state WHERE account_id = ?", (account_id,)
+                ).fetchone()
+                rows = conn.execute(
+                    "SELECT plot_index, crop, planted_at FROM farm_plots WHERE account_id = ?",
+                    (account_id,),
+                ).fetchall()
+                watered = 0
+                for row in rows:
+                    crop_key = row["crop"]
+                    if row["plot_index"] >= state["unlocked_plots"] or crop_key not in farm_catalog.CROPS:
+                        continue
+                    crop = farm_catalog.CROPS[crop_key]
+                    if farm_catalog.growth_info(row["planted_at"], crop["grow"])["ready"]:
+                        continue
+                    try:
+                        planted = datetime.fromisoformat(row["planted_at"])
+                    except (TypeError, ValueError):
+                        planted = datetime.now()
+                    planted -= timedelta(seconds=40)
+                    conn.execute(
+                        "UPDATE farm_plots SET planted_at = ? WHERE account_id = ? AND plot_index = ?",
+                        (planted.isoformat(timespec="seconds"), account_id, row["plot_index"]),
+                    )
+                    watered += 1
+                if watered == 0:
+                    raise ValueError("水をやれる 育ち中の畑が ありません")
+                conn.execute(
+                    "UPDATE farm_state SET exp = exp + ? WHERE account_id = ?", (watered * 2, account_id)
+                )
+                message = f"スプリンクラーで {watered} こ の畑に 水をやった！ 成長が はやまった。"
+            elif action == "mine_deep":
+                self._add_resource(conn, account_id, "iron", 6)
+                self._add_resource(conn, account_id, "coal", 4)
+                conn.execute("UPDATE farm_state SET exp = exp + 10 WHERE account_id = ?", (account_id,))
+                message = "深掘りドリルで 鉄+6 と 石炭+4 を 掘り出した！"
             else:
                 raise ValueError("その動作は まだ使えません")
         data = self.get_farm(account_id)

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>まなびサポート｜算数と国語の練習</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=3d1">
 </head>
 <body>
   <header class="topbar">
@@ -141,84 +141,168 @@
     </section>
     </div>
 
-    <section id="farm-view" class="card hidden">
-      <div class="section-head">
-        <h1>🏡 牧場の部屋</h1>
-        <button id="farm-refresh" class="link-btn">🔄 更新</button>
-      </div>
-      <p class="hint">お金は 学習部屋で ためた ポイント。食料や 資材は 農場の中で ためます。</p>
-      <div class="room-actions">
-        <button id="go-study-room" class="big-btn">📚 学習部屋へ行って 勉強する</button>
-      </div>
-      <div id="farm-message" class="farm-message hidden"></div>
-
-      <div class="farm-scene-wrap">
-        <canvas id="farm-canvas" width="960" height="540"></canvas>
-        <div id="farm-action-panel" class="farm-action-panel hidden"></div>
-      </div>
-      <p class="hint">主人公は クリック／ドラッグした場所へ 移動できます。矢印キーや WASD でも 歩けます。カメラが 主人公を 追いかけ、右上の ミニマップで 現在地を 確認できます。畑・どうぶつの牧場・働き手のむら・もりとこうみゃく・ひろばを 歩いて回り、キャラクターに 近づくと 話しかけたり 行動できます。</p>
-
-      <div id="farm-status" class="farm-status"></div>
-      <div class="farm-exp"><div id="farm-exp-bar"></div></div>
-      <div class="hunger-wrap">
-        <div class="hunger-label">空腹度 <span id="hunger-text">0%</span></div>
-        <div class="hunger-bar"><div id="hunger-bar-fill"></div></div>
-      </div>
-
-      <h2>もちもの（食材・資材）</h2>
-      <div id="farm-inventory" class="farm-status"></div>
-      <div class="feed-convert">
-        <label>食材を飼料にする
-          <select id="feed-source"></select>
-        </label>
-        <label>数
-          <select id="feed-amount">
-            <option value="1">1</option>
-            <option value="5">5</option>
-            <option value="10">10</option>
-          </select>
-        </label>
-        <button id="feed-convert-btn" class="small-btn sub">飼料に変える</button>
-        <span id="feed-convert-info" class="hint"></span>
-      </div>
-      <div class="feed-convert">
-        <label>主人公が食べる
-          <select id="eat-source"></select>
-        </label>
-        <label>数
-          <select id="eat-amount">
-            <option value="1">1</option>
-            <option value="2">2</option>
-            <option value="5">5</option>
-          </select>
-        </label>
-        <button id="eat-btn" class="small-btn">食べる</button>
-        <span id="eat-info" class="hint"></span>
+    <section id="farm-view" class="hidden">
+      <div class="game-shell">
+        <div class="game-topbar">
+          <div class="game-brand">
+            <span class="game-brand-icon">🏡</span>
+            <div>
+              <div class="game-brand-title">まなび牧場 <span class="build-badge">3D 版 v3d1</span></div>
+              <div id="game-area-name" class="game-area-name">🌾 畑エリア</div>
+            </div>
+          </div>
+          <div class="game-hud">
+            <div id="hud-wallet" class="hud-chip">💰 0</div>
+            <div id="hud-level" class="hud-chip">⭐ Lv.1</div>
+            <div id="hud-hunger" class="hud-chip">🍚 0%</div>
+            <div id="hud-exp" class="hud-chip">✦ 0/100</div>
+          </div>
+          <div class="game-top-actions">
+            <button id="go-study-room" class="game-icon-btn" title="学習部屋へ行って勉強する">📚</button>
+            <button id="farm-refresh" class="game-icon-btn" title="更新">🔄</button>
+          </div>
+        </div>
+        <div class="game-body">
+          <aside class="game-side">
+            <div class="side-caption">エリア</div>
+            <button class="area-btn active" data-area="field"><span>🌾</span>畑</button>
+            <button class="area-btn" data-area="pasture"><span>🐄</span>牧場</button>
+            <button class="area-btn" data-area="village"><span>🏠</span>むら</button>
+            <button class="area-btn" data-area="forest"><span>🌲</span>もり</button>
+            <button class="area-btn" data-area="plaza"><span>🌻</span>ひろば</button>
+            <button class="area-btn workshop-area" data-area="workshop"><span>🔧</span>工房</button>
+            <div class="side-caption">どうぐ</div>
+            <div id="game-toolbar" class="game-toolbar"></div>
+          </aside>
+          <div class="game-screen">
+            <canvas id="farm-canvas" width="960" height="540"></canvas>
+            <div id="farm-overlay" class="farm-overlay">
+              <div class="sky-sun"></div>
+              <canvas id="farm-minimap" width="168" height="94"></canvas>
+            </div>
+            <div id="farm-action-panel" class="farm-action-panel hidden"></div>
+            <div id="game-toast" class="game-toast hidden"></div>
+            <div class="game-controls">🖱️ クリック／ドラッグ ・ ⌨️ 矢印／WASD で移動</div>
+          </div>
+        </div>
+        <div class="game-footer">
+          <div id="farm-message" class="farm-message hidden"></div>
+          <span class="game-tip">キャラクターに 近づくと 話しかけてくれます。キラキラや ハートに 注目！</span>
+        </div>
       </div>
 
-      <h2>畑（農業で 野菜・くだものを ためる）</h2>
-      <p class="hint">たねを えらんでから、空き畑を クリックすると 植えられます。収穫した食材は 飼料にも できます。</p>
-      <div id="seed-picker" class="seed-picker"></div>
-      <div id="farm-grid" class="farm-grid"></div>
-      <button id="farm-expand" class="big-btn sub">畑を ひろげる</button>
+      <div class="farm-panels card">
+        <div class="section-head">
+          <h1>🌾 牧場のデータ</h1>
+          <span class="hint">下のパネルでは 細かい育成操作ができます</span>
+        </div>
+        <p class="hint">お金は 学習部屋で ためた ポイント。食料や 資材は 農場の中で ためます。</p>
 
-      <h2>どうぶつ（酪農で たまご・ミルクなどを ためる）</h2>
-      <div id="farm-animals" class="farm-cards"></div>
+        <div id="farm-status" class="farm-status"></div>
+        <div class="farm-exp"><div id="farm-exp-bar"></div></div>
+        <div class="hunger-wrap">
+          <div class="hunger-label">空腹度 <span id="hunger-text">0%</span></div>
+          <div class="hunger-bar"><div id="hunger-bar-fill"></div></div>
+        </div>
 
-      <h2>採集（木材・石炭・鉄などの 資材を ためる）</h2>
-      <p class="hint">近くの もり や こうみゃくで 資材を 集めましょう。</p>
-      <div id="farm-gathers" class="farm-cards"></div>
+        <h2>もちもの（食材・資材）</h2>
+        <div id="farm-inventory" class="farm-status"></div>
+        <div class="feed-convert">
+          <label>食材を飼料にする
+            <select id="feed-source"></select>
+          </label>
+          <label>数
+            <select id="feed-amount">
+              <option value="1">1</option>
+              <option value="5">5</option>
+              <option value="10">10</option>
+            </select>
+          </label>
+          <button id="feed-convert-btn" class="small-btn sub">飼料に変える</button>
+          <span id="feed-convert-info" class="hint"></span>
+        </div>
+        <div class="feed-convert">
+          <label>主人公が食べる
+            <select id="eat-source"></select>
+          </label>
+          <label>数
+            <select id="eat-amount">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="5">5</option>
+            </select>
+          </label>
+          <button id="eat-btn" class="small-btn">食べる</button>
+          <span id="eat-info" class="hint"></span>
+        </div>
 
-      <h2>働き手（学習で出会って 雇おう）</h2>
-      <p class="hint">ドリルで 条件を みたしたり ランダムで 出会った人を、ポイントや資源で 雇って 牧場を 手伝ってもらえます。</p>
-      <div id="farm-workers" class="farm-cards"></div>
+        <h2>畑（農業で 野菜・くだものを ためる）</h2>
+        <p class="hint">たねを えらんでから、空き畑を クリックすると 植えられます。収穫した食材は 飼料にも できます。</p>
+        <div id="seed-picker" class="seed-picker"></div>
+        <div id="farm-grid" class="farm-grid"></div>
+        <button id="farm-expand" class="big-btn sub">畑を ひろげる</button>
 
-      <h2>道具（資材とポイントで入手）</h2>
-      <p class="hint">道具を 手に入れると、次のグレードの道具や 新しい動作が できるようになります。</p>
-      <div id="farm-tools" class="farm-cards"></div>
+        <h2>どうぶつ（酪農で たまご・ミルクなどを ためる）</h2>
+        <div id="farm-animals" class="farm-cards"></div>
 
-      <h2>たてもの（資材とポイントで建設）</h2>
-      <div id="farm-buildings" class="farm-cards"></div>
+        <h2>採集（木材・石炭・鉄などの 資材を ためる）</h2>
+        <p class="hint">近くの もり や こうみゃくで 資材を 集めましょう。</p>
+        <div id="farm-gathers" class="farm-cards"></div>
+
+        <h2>働き手（学習で出会って 雇おう）</h2>
+        <p class="hint">ドリルで 条件を みたしたり ランダムで 出会った人を、ポイントや資源で 雇って 牧場を 手伝ってもらえます。</p>
+        <div id="farm-workers" class="farm-cards"></div>
+
+        <h2>🔧 道具工房（資材を ためて 道具を開発）</h2>
+        <p class="hint">工房を 建てると、もりや こうみゃくで ためた 資材から 上位の道具を 開発できます。</p>
+        <div id="farm-workshop" class="workshop-panel"></div>
+
+        <h2>道具（資材とポイントで入手）</h2>
+        <p class="hint">道具を 手に入れると、次のグレードの道具や 新しい動作が できるようになります。</p>
+        <div id="farm-tools" class="farm-cards"></div>
+
+        <h2>たてもの（資材とポイントで建設）</h2>
+        <div id="farm-buildings" class="farm-cards"></div>
+      </div>
+    </section>
+
+    <section id="house-view" class="hidden">
+      <div class="house-shell">
+        <div class="house-topbar">
+          <button id="house-back" class="game-icon-btn" title="牧場へ もどる">↩</button>
+          <div class="house-heading">
+            <div id="house-title" class="house-title">🏡 わたしの おうち</div>
+            <div id="house-subtitle" class="house-subtitle">ランプの 光が やさしい お部屋</div>
+          </div>
+          <div id="house-owner" class="house-chip">おへや</div>
+        </div>
+
+        <div id="house-scene" class="house-scene" data-owner="home">
+          <canvas id="house-canvas" width="960" height="520"></canvas>
+          <div id="house-overlay" class="house-overlay"></div>
+        </div>
+
+        <div class="house-actions">
+          <button class="small-btn" data-house-action="rest">🛋️ ひとやすみ</button>
+          <button class="small-btn sub" data-house-action="pet">🐈 ねこに あいさつ</button>
+          <button class="small-btn sub" data-house-action="storage">🎒 もちもの</button>
+          <button class="small-btn sub hidden" data-house-action="shop" id="house-shop-btn">🛒 おかいもの</button>
+          <button class="small-btn sub" data-house-action="farm">🏡 牧場へ もどる</button>
+        </div>
+
+        <div id="house-shop" class="house-shop hidden">
+          <div class="house-shop-head">
+            <div class="house-shop-title">🛒 たろうさんの お店</div>
+            <div class="house-shop-status">ポイントで 石炭や 鉄を 買えます</div>
+          </div>
+          <div id="house-shop-items" class="house-shop-items"></div>
+        </div>
+
+        <div class="house-bottom">
+          <div id="house-note" class="house-note">窓の そとでは 牧場の 風の 音が しています。</div>
+          <div id="house-storage" class="house-storage hidden"></div>
+        </div>
+      </div>
     </section>
   </main>
 
@@ -228,6 +312,9 @@
     ／ 文章・ことばの問題は本アプリ用のオリジナル
   </footer>
 
-  <script src="/static/app.js"></script>
+  <script type="importmap">
+    { "imports": { "three": "/static/vendor/three.module.js?v=3d3" } }
+  </script>
+  <script type="module" src="/static/app.js?v=3d3"></script>
 </body>
 </html>
