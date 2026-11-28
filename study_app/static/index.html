@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>まなびサポート｜算数と国語の練習</title>
-  <link rel="stylesheet" href="/static/style.css?v=3d1">
+  <link rel="stylesheet" href="/static/style.css?v=3d4">
 </head>
 <body>
   <header class="topbar">
@@ -147,7 +147,7 @@
           <div class="game-brand">
             <span class="game-brand-icon">🏡</span>
             <div>
-              <div class="game-brand-title">まなび牧場 <span class="build-badge">3D 版 v3d1</span></div>
+              <div class="game-brand-title">まなび牧場 <span class="build-badge">3D 版 v3d4</span></div>
               <div id="game-area-name" class="game-area-name">🌾 畑エリア</div>
             </div>
           </div>
@@ -156,6 +156,8 @@
             <div id="hud-level" class="hud-chip">⭐ Lv.1</div>
             <div id="hud-hunger" class="hud-chip">🍚 0%</div>
             <div id="hud-exp" class="hud-chip">✦ 0/100</div>
+            <div id="hud-math-skill" class="hud-chip">📐 Lv.1</div>
+            <div id="hud-japanese-skill" class="hud-chip">📖 Lv.1</div>
           </div>
           <div class="game-top-actions">
             <button id="go-study-room" class="game-icon-btn" title="学習部屋へ行って勉強する">📚</button>
@@ -200,6 +202,9 @@
 
         <div id="farm-status" class="farm-status"></div>
         <div class="farm-exp"><div id="farm-exp-bar"></div></div>
+        <h2>主人公のスキル（学習でレベルアップ）</h2>
+        <p class="hint">算数と国語のスキルが上がると、工房で作れる道具が増えます。</p>
+        <div id="farm-skills" class="farm-cards"></div>
         <div class="hunger-wrap">
           <div class="hunger-label">空腹度 <span id="hunger-text">0%</span></div>
           <div class="hunger-bar"><div id="hunger-bar-fill"></div></div>
@@ -313,8 +318,8 @@
   </footer>
 
   <script type="importmap">
-    { "imports": { "three": "/static/vendor/three.module.js?v=3d3" } }
+    { "imports": { "three": "/static/vendor/three.module.js?v=3d4" } }
   </script>
-  <script type="module" src="/static/app.js?v=3d3"></script>
+  <script type="module" src="/static/app.js?v=3d4"></script>
 </body>
 </html>

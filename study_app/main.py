@@ -224,11 +224,15 @@ def answer(quiz_id: str, request: AnswerRequest):
             "earned": 0,
             "account": account,
             "encounters": [],
+            "skills": store.get_skills(account_id),
+            "skill_gain": None,
         }
 
     correct = answers_match(request.answer, question.answer)
     store.record(question.subject, question.grade, question.topic, question.prompt,
                  correct, request.answer, question.answer, account_id)
+    # 学習した教科のスキルを伸ばす（正解で大きく、挑戦でも少しずつ）
+    skill_gain = store.add_skill_xp(account_id, question.subject, correct)
 
     with _quiz_lock:
         quiz["answered"][question.id] = correct
@@ -274,6 +278,8 @@ def answer(quiz_id: str, request: AnswerRequest):
         "earned": earned,
         "account": store.get_account(account_id),
         "encounters": encounters,
+        "skills": store.get_skills(account_id),
+        "skill_gain": skill_gain,
     }
 
 

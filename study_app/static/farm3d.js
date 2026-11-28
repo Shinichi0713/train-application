@@ -1118,11 +1118,20 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   }
 
   function updateObjects(dt) {
-    // 主人公
+    // 主人公（ボートに乗っているときは少し浮かせる）
+    const riding = hasBoat && isInLake(player, -4);
     const bob = player.moving ? Math.sin(player.step * 2) * 0.18 : Math.sin(nowMs / 650) * 0.08;
     const jump = player.cheer > 0 ? Math.abs(Math.sin((0.7 - player.cheer) * 16)) * 1.4 : 0;
-    playerGroup.position.set(player.x, bob + jump, player.y);
+    playerGroup.position.set(player.x, bob + jump + (riding ? 3.2 : 0), player.y);
     playerGroup.rotation.y = player.facing === 'left' ? -Math.PI / 2 : player.facing === 'right' ? Math.PI / 2 : player.facing === 'up' ? Math.PI : 0;
+    boatGroup.visible = riding;
+    const nearRiver = nearestRiver(player.x, player.y).dist <= RIVER_HALF + WATER_MARGIN + 4;
+    canvas.dataset.waterState = riding ? 'lake' : nearRiver ? 'river-shore' : 'land';
+    if (riding) {
+      boatGroup.position.set(player.x, 1.8 + Math.sin(nowMs / 420) * 0.25, player.y);
+      boatGroup.rotation.y = playerGroup.rotation.y;
+      boatGroup.rotation.z = Math.sin(nowMs / 620) * 0.06;
+    }
     const swing = player.moving ? Math.sin(player.step * 2) * 0.6 : Math.sin(nowMs / 800) * 0.08;
     playerParts.armL.rotation.x = swing + (player.wave > 0 ? -1.4 + Math.sin(nowMs / 90) * 0.4 : 0);
     playerParts.armR.rotation.x = -swing - (player.wave > 0 ? 1.4 + Math.sin(nowMs / 90) * 0.4 : 0);
@@ -1314,7 +1323,10 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     refreshArea();
     ensureLoop();
   }
-  function updateFromFarm(data) { buildInteractables(data); syncDynamic(); ensureLoop(); }
+  function updateFromFarm(data) {
+    hasBoat = (data.blueprints || []).some(b => b.key === 'boat' && b.owned);
+    buildInteractables(data); syncDynamic(); ensureLoop();
+  }
   function getSelectedPlot() {
     if (!selected || selected.type !== 'plot') return null;
     return selected.plot ? selected.plot.index : null;
@@ -1331,6 +1343,12 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
       '/api/farm/tool-action': ['やった！', '🔧'], '/api/farm/shop/buy': ['買えたよ！', '🛒'],
     };
     let [text, emoji] = labels[path] || ['よし！', '✨'];
+    if (path === '/api/farm/develop-tool' && payload.tool === 'boat') {
+      text = 'ボートが できた！ 湖へ いけるよ'; emoji = '🛶';
+    } else if (path === '/api/farm/develop-tool' && result) {
+      const bp = (result.blueprints || []).find(b => b.key === payload.tool);
+      if (bp) { text = `${bp.name} を 開発！`; emoji = bp.emoji || '🔧'; }
+    }
     if (path === '/api/farm/harvest' && before) {
       const plot = (before.plots || []).find((p) => p.index === payload.plot);
       if (plot && plot.emoji) text = `${plot.emoji} とれたよ！`;

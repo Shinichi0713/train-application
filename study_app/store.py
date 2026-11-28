@@ -163,6 +163,15 @@ class ProgressStore:
                     PRIMARY KEY (account_id, tool_key)
                 )
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS farm_skills (
+                    account_id INTEGER NOT NULL,
+                    subject TEXT NOT NULL,
+                    xp INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+                    PRIMARY KEY (account_id, subject)
+                )
+            """)
 
             # 既存DBからの移行
             columns = [row[1] for row in conn.execute("PRAGMA table_info(answers)")]
@@ -202,6 +211,20 @@ class ProgressStore:
                 )
                 guest_id = cursor.lastrowid
                 conn.execute("UPDATE answers SET account_id = ? WHERE account_id IS NULL", (guest_id,))
+
+            # 既存DBの回答履歴からスキル XP を復元（新規レコードは上書きしない）
+            conn.execute(
+                "INSERT OR IGNORE INTO farm_skills (account_id, subject, xp) "
+                "SELECT account_id, "
+                "CASE WHEN subject IN ('math', '算数') THEN 'math' "
+                "WHEN subject IN ('japanese', '国語') THEN 'japanese' ELSE subject END, "
+                "SUM(CASE WHEN correct = 1 THEN ? ELSE ? END) "
+                "FROM answers WHERE account_id IS NOT NULL "
+                "GROUP BY account_id, "
+                "CASE WHEN subject IN ('math', '算数') THEN 'math' "
+                "WHEN subject IN ('japanese', '国語') THEN 'japanese' ELSE subject END",
+                (farm_catalog.SKILL_XP_PER_CORRECT, farm_catalog.SKILL_XP_PER_WRONG),
+            )
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.path, check_same_thread=False)
@@ -301,6 +324,7 @@ class ProgressStore:
             conn.execute("DELETE FROM mission_claims WHERE account_id = ?", (account_id,))
             conn.execute("DELETE FROM farm_workers WHERE account_id = ?", (account_id,))
             conn.execute("DELETE FROM farm_tools WHERE account_id = ?", (account_id,))
+            conn.execute("DELETE FROM farm_skills WHERE account_id = ?", (account_id,))
             conn.execute("DELETE FROM farm_state WHERE account_id = ?", (account_id,))
             conn.execute("DELETE FROM accounts WHERE id = ?", (account_id,))
 
@@ -624,6 +648,68 @@ class ProgressStore:
             inv[row["resource"]] = row["amount"]
         return inv
 
+    def _skill_xp(self, conn, account_id: int) -> Dict[str, int]:
+        """スキル行を確保して、教科ごとの XP を返す（ロック取得済みのconn用）。"""
+        for subject in farm_catalog.SKILLS:
+            conn.execute(
+                "INSERT OR IGNORE INTO farm_skills (account_id, subject, xp) VALUES (?, ?, 0)",
+                (account_id, subject),
+            )
+        rows = conn.execute(
+            "SELECT subject, xp FROM farm_skills WHERE account_id = ?", (account_id,)
+        ).fetchall()
+        return {row[0]: int(row[1] or 0) for row in rows}
+
+    def _skill_info(self, conn, account_id: int) -> Dict[str, Any]:
+        xps = self._skill_xp(conn, account_id)
+        skills: Dict[str, Any] = {}
+        for key, meta in farm_catalog.SKILLS.items():
+            xp = xps.get(key, 0)
+            level = farm_catalog.skill_level(xp)
+            maxed = level >= farm_catalog.MAX_SKILL_LEVEL
+            skills[key] = {
+                "key": key, "name": meta["name"], "emoji": meta["emoji"],
+                "description": meta["description"],
+                "xp": xp, "level": level, "title": farm_catalog.skill_title(key, level),
+                "level_progress": xp % farm_catalog.SKILL_XP_PER_LEVEL,
+                "xp_per_level": farm_catalog.SKILL_XP_PER_LEVEL,
+                "xp_to_next": 0 if maxed else farm_catalog.SKILL_XP_PER_LEVEL - xp % farm_catalog.SKILL_XP_PER_LEVEL,
+                "next_level": None if maxed else level + 1,
+                "max_level": farm_catalog.MAX_SKILL_LEVEL,
+            }
+        return skills
+
+    def get_skills(self, account_id: int) -> Dict[str, Any]:
+        with self.lock, self._connect() as conn:
+            return self._skill_info(conn, account_id)
+
+    def add_skill_xp(self, account_id: int, subject: str, correct: bool = True) -> Optional[Dict[str, Any]]:
+        """回答結果に応じてスキル XP を加算し、レベルアップ情報も返す。"""
+        skill_key = farm_catalog.skill_key_for_subject(subject)
+        if not skill_key:
+            return None
+        amount = (farm_catalog.SKILL_XP_PER_CORRECT if correct
+                  else farm_catalog.SKILL_XP_PER_WRONG)
+        with self.lock, self._connect() as conn:
+            xps = self._skill_xp(conn, account_id)
+            before_xp = xps.get(skill_key, 0)
+            before_level = farm_catalog.skill_level(before_xp)
+            after_xp = before_xp + amount
+            conn.execute(
+                "UPDATE farm_skills SET xp = ?, updated_at = datetime('now','localtime') "
+                "WHERE account_id = ? AND subject = ?",
+                (after_xp, account_id, skill_key),
+            )
+        after_level = farm_catalog.skill_level(after_xp)
+        meta = farm_catalog.SKILLS[skill_key]
+        return {
+            "subject": skill_key, "name": meta["name"], "emoji": meta["emoji"],
+            "gained": amount, "before_xp": before_xp, "after_xp": after_xp,
+            "before_level": before_level, "after_level": after_level,
+            "leveled_up": after_level > before_level,
+            "title": farm_catalog.skill_title(skill_key, after_level),
+        }
+
     def get_farm(self, account_id: int) -> Dict[str, Any]:
         with self.lock, self._connect() as conn:
             conn.row_factory = sqlite3.Row
@@ -762,11 +848,16 @@ class ProgressStore:
                 "prereq_met": prereq_met,
             })
 
+        skills = self._skill_info(conn, account_id)
         blueprints = []
         for key, blueprint in farm_catalog.TOOL_BLUEPRINTS.items():
             owned = key in tool_rows
             prereq = blueprint.get("prereq")
             prereq_met = prereq is None or prereq in tool_rows
+            requirement = blueprint.get("skill_requirement")
+            skill_key = requirement["subject"] if requirement else None
+            required_level = int(requirement["level"]) if requirement else 0
+            skill_met = not requirement or skills[skill_key]["level"] >= required_level
             blueprints.append({
                 "key": key, "name": blueprint["name"], "emoji": blueprint["emoji"],
                 "grade": blueprint["grade"], "prereq": prereq,
@@ -775,6 +866,11 @@ class ProgressStore:
                 "unlocks": blueprint.get("unlocks", []),
                 "unlock_label": blueprint.get("unlock_label", ""),
                 "owned": owned, "prereq_met": prereq_met,
+                "required_skill": skill_key,
+                "required_skill_name": skills[skill_key]["name"] if skill_key else None,
+                "required_skill_level": required_level,
+                "required_skill_title": farm_catalog.skill_title(skill_key, required_level) if skill_key else None,
+                "skill_met": skill_met,
             })
 
         gathers = []
@@ -842,6 +938,7 @@ class ProgressStore:
             "buildings": buildings,
             "tools": tools,
             "blueprints": blueprints,
+            "skills": skills,
             "workshop_built": any(row["building"] == "workshop" for row in building_rows),
             "gathers": gathers,
             "workers": workers,
@@ -1139,6 +1236,18 @@ class ProgressStore:
                 if not has_prereq:
                     prereq_name = farm_catalog.TOOLS.get(prereq, {}).get("name", prereq)
                     raise ValueError(f"先に {prereq_name} が必要です")
+            requirement = blueprint.get("skill_requirement")
+            if requirement:
+                skill_key = requirement["subject"]
+                required_level = int(requirement["level"])
+                current_level = farm_catalog.skill_level(
+                    self._skill_xp(conn, account_id).get(skill_key, 0)
+                )
+                if current_level < required_level:
+                    skill_name = farm_catalog.SKILLS[skill_key]["name"]
+                    raise ValueError(
+                        f"{skill_name} Lv.{required_level} が必要です（今は Lv.{current_level}）"
+                    )
             self._spend_cost(conn, account_id, blueprint["cost"])
             conn.execute(
                 "INSERT INTO farm_tools (account_id, tool_key, acquired_at) VALUES (?, ?, ?)",
@@ -1255,6 +1364,50 @@ class ProgressStore:
                 self._add_resource(conn, account_id, "coal", 4)
                 conn.execute("UPDATE farm_state SET exp = exp + 10 WHERE account_id = ?", (account_id,))
                 message = "深掘りドリルで 鉄+6 と 石炭+4 を 掘り出した！"
+            elif action == "field_survey":
+                state = conn.execute(
+                    "SELECT unlocked_plots FROM farm_state WHERE account_id = ?", (account_id,)
+                ).fetchone()
+                rows = conn.execute(
+                    "SELECT plot_index, crop, planted_at FROM farm_plots WHERE account_id = ?",
+                    (account_id,),
+                ).fetchall()
+                surveyed = 0
+                for row in rows:
+                    crop_key = row["crop"]
+                    if row["plot_index"] >= state["unlocked_plots"] or crop_key not in farm_catalog.CROPS:
+                        continue
+                    crop = farm_catalog.CROPS[crop_key]
+                    if farm_catalog.growth_info(row["planted_at"], crop["grow"])["ready"]:
+                        continue
+                    try:
+                        planted = datetime.fromisoformat(row["planted_at"])
+                    except (TypeError, ValueError):
+                        planted = datetime.now()
+                    planted -= timedelta(seconds=10)
+                    conn.execute(
+                        "UPDATE farm_plots SET planted_at = ? WHERE account_id = ? AND plot_index = ?",
+                        (planted.isoformat(timespec="seconds"), account_id, row["plot_index"]),
+                    )
+                    surveyed += 1
+                if surveyed == 0:
+                    raise ValueError("調べられる 育ち中の畑が ありません")
+                conn.execute(
+                    "UPDATE farm_state SET exp = exp + ? WHERE account_id = ?", (surveyed * 2, account_id)
+                )
+                message = f"算数コンパスで {surveyed} こ の畑を 調べた！ 成長が 10秒 はやまった。"
+            elif action == "story_time":
+                count = conn.execute(
+                    "SELECT COUNT(*) FROM farm_animals WHERE account_id = ?", (account_id,)
+                ).fetchone()[0]
+                if count == 0:
+                    raise ValueError("おはなしを 聞く どうぶつが いません")
+                conn.execute(
+                    "UPDATE farm_animals SET bond = COALESCE(bond, 0) + 2 WHERE account_id = ?",
+                    (account_id,),
+                )
+                conn.execute("UPDATE farm_state SET exp = exp + 6 WHERE account_id = ?", (account_id,))
+                message = f"ことばの絵本を 読んだ！ {count} こ のどうぶつの なかよし度+2。"
             else:
                 raise ValueError("その動作は まだ使えません")
         data = self.get_farm(account_id)
