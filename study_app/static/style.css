@@ -280,9 +280,21 @@ footer a { color: var(--blue); }
 .feed-convert label { font-size: 13px; font-weight: 700; display: flex; flex-direction: column; gap: 4px; }
 .feed-convert select { padding: 8px; border-radius: 8px; border: 1px solid var(--line); }
 .feed-convert .hint { margin: 0; align-self: center; }
+.gift-bar { background: #fff9ef; border-color: #e3c48b; }
+.farm-card .meta.relation { color: #b47120; font-weight: 800; }
+.farm-card .meta.dish-effects { color: #365f9a; }
 
 .farm-card.owned { background: #f3fff0; border-color: #8bc48a; }
 .farm-card.locked { opacity: 0.75; background: #f5f5f5; }
+.farm-card.weather-card { background: linear-gradient(135deg, #fffdf0, #effaf2); border-color: #c6dda8; }
+.farm-card.visitor-card { background: #fff8fb; border-color: #f0bfd0; }
+.farm-card .mini-bar.bond-bar { height: 8px; background: #f5dde6; border-radius: 999px; margin: 6px 0; overflow: hidden; }
+.farm-card .mini-bar.bond-bar > div { height: 100%; border-radius: 999px; }
+.farm-card .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.farm-card .actions > * { flex: 1 1 120px; width: auto; }
+.gift-creature-btn, .visitor-gift-btn { background: #fff0f5; border-color: #eaa8bd; color: #a84f70; }
+.visitor-invite-btn { background: #fff8e2; border-color: #e9c46b; color: #8a651c; }
+.farm-card .meta.follow-note { color: #4f8a3d; font-weight: 700; background: #edf9e4; border-radius: 8px; padding: 3px 6px; }
 
 .hunger-wrap { margin: 8px 0 12px; }
 .hunger-label { font-size: 13px; font-weight: 700; margin-bottom: 4px; }
@@ -342,6 +354,7 @@ footer a { color: var(--blue); }
   white-space: nowrap;
 }
 .hud-chip.alert { background: #fff0ef; border-color: #f1b0a8; color: #b64a3d; }
+.hud-chip.weather-chip { background: #fffaf0; border-color: #e8cf9d; color: #8a6526; }
 .hud-chip.pop { animation: chip-pop .4s ease-out; }
 @keyframes chip-pop { 50% { transform: scale(1.16); background: #fff4c8; } }
 
@@ -354,6 +367,8 @@ footer a { color: var(--blue); }
 }
 .game-icon-btn:hover { background: #ecffec; }
 .game-icon-btn:active { transform: translateY(3px); box-shadow: none; }
+.game-icon-btn.fishing-ready { background: #e6f7ff; border-color: #74b8d8; color: #2f6f95; animation: fish-pulse 1.4s ease-in-out infinite; }
+@keyframes fish-pulse { 50% { box-shadow: 0 3px 0 #8fc6de, 0 0 0 5px rgba(116,184,216,.2); } }
 
 .game-body { display: flex; gap: 10px; margin-top: 10px; align-items: stretch; }
 .game-side {
@@ -689,6 +704,12 @@ footer a { color: var(--blue); }
 .farm-label.ready { background: #fff2c7; border-color: #e8b95f; color: #8a5b12; }
 .farm-label.house-label { background: rgba(255,250,240,.92); border-color: #c2a472; color: #6a5334; }
 .farm-label.worker-label { background: rgba(240,247,255,.9); border-color: #9db7d4; color: #3f5d7a; }
+.farm-label.fishing-label { background: rgba(230,248,255,.95); border-color: #74b8d8; color: #2f6f95; }
+.farm-label.visitor-label { background: rgba(255,240,246,.96); border-color: #f0a4bd; color: #a44e70; }
+#farm-canvas[data-weather="rain"] ~ .farm-overlay .sky-sun,
+#farm-canvas[data-weather="snow"] ~ .farm-overlay .sky-sun,
+#farm-canvas[data-weather="cloudy"] ~ .farm-overlay .sky-sun { opacity: 0.25; }
+.fishing-profile { background: #f2fbff; border-color: #a7d8ec; }
 .house-scene canvas {
   position: absolute; inset: 0; z-index: 2; display: block; width: 100%; height: 100%;
 }

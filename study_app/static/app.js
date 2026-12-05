@@ -1,5 +1,5 @@
-import { createFarmGame } from './farm3d.js?v=3d4';
-import { createRoomScene } from './room3d.js?v=3d4';
+import { createFarmGame } from './farm3d.js?v=3d8';
+import { createRoomScene } from './room3d.js?v=3d8';
 
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -26,10 +26,15 @@ import { createRoomScene } from './room3d.js?v=3d4';
     farmSignature: null,
     houseBubbleTimer: null,
     houseShopLoading: false,
+    selectedGift: 'vegetable',
+    selectedGiftAmount: 1,
+    selectedGiftWorker: null,
+    creatureGift: 'vegetable',
+    creatureGiftAmount: 1,
   };
 
   const sections = { setup: $('setup'), quiz: $('quiz'), result: $('result') };
-  const RES_NAMES = { vegetable: '野菜', fruit: 'くだもの', egg: 'たまご', milk: 'ミルク', carrot: 'にんじん', feed: '飼料', wood: '木材', stone: '石', coal: '石炭', iron: '鉄' };
+  const RES_NAMES = { vegetable: '野菜', fruit: 'くだもの', egg: 'たまご', milk: 'ミルク', carrot: 'にんじん', feed: '飼料', fish: 'さかな', big_fish: 'おおさかな', wood: '木材', stone: '石', coal: '石炭', iron: '鉄' };
   const resLabel = (key) => RES_NAMES[key] || key;
   const show = (name) => {
     Object.entries(sections).forEach(([key, el]) => el.classList.toggle('hidden', key !== name));
@@ -510,7 +515,7 @@ import { createRoomScene } from './room3d.js?v=3d4';
     }
     return {
       updateFromFarm() {}, hidePanel() {}, getSelectedPlot() { return null; },
-      reactToAction() {}, onEnter() {}, onLeave() {}, travelTo() {},
+      reactToAction() {}, onEnter() {}, onLeave() {}, travelTo() {}, fish() {},
       setAreaListener() {}, setWorkshopListener() {}, setHouseListener() {},
       render() {}, say() {}, rest() {}, petCat() {},
     };
@@ -663,22 +668,29 @@ import { createRoomScene } from './room3d.js?v=3d4';
 
   function farmSignature(data) {
     const plots = data.plots.map((p) => `${p.index}:${p.crop || '-'}:${p.ready ? 1 : 0}`).join('|');
-    const animals = data.animals.map((a) => `${a.id}:${a.ready ? 1 : 0}:${a.fullness || 0}`).join('|');
+    const animals = data.animals.map((a) => `${a.id}:${a.ready ? 1 : 0}:${a.fullness || 0}:${a.bond || 0}:${a.gift_bond_left ?? 0}`).join('|');
     const buildings = data.buildings.map((b) => `${b.key}:${b.count}`).join('|');
     const tools = (data.tools || []).map((t) => `${t.key}:${t.owned ? 1 : 0}`).join('|');
     const blueprints = (data.blueprints || []).map((b) => `${b.key}:${b.owned ? 1 : 0}`).join('|');
     const gathers = (data.gathers || []).map((g) => `${g.key}:${g.ready ? 1 : 0}:${g.locked ? 1 : 0}`).join('|');
-    const workers = (data.workers || []).map((w) => `${w.key}:${w.hired ? 1 : 0}:${w.ready ? 1 : 0}`).join('|');
+    const workers = (data.workers || []).map((w) => `${w.key}:${w.hired ? 1 : 0}:${w.ready ? 1 : 0}:${w.bond || 0}`).join('|');
     const inventory = Object.entries(data.inventory || {}).map(([k, v]) => `${k}:${v}`).join('|');
     const skills = Object.values(data.skills || {}).map((s) => `${s.key}:${s.level}:${s.xp}`).join('|');
+    const fishing = (data.fishing || []).map((f) => `${f.key}:${f.ready ? 1 : 0}:${f.remaining}`).join('|');
+    const fishingRank = (data.fishing_profile || {}).rank || 0;
+    const weather = `${(data.weather || {}).key || '-'}:${(data.weather || {}).date || ''}`;
+    const visitors = (data.visitors || []).map((v) => `${v.id}:${v.bond}:${v.can_invite ? 1 : 0}:${v.gift_bond_left ?? 0}`).join('|');
     return [data.farm.unlocked_plots, data.farm.exp, data.account.wallet,
       data.expansion_cost, plots, animals, buildings, tools, blueprints,
-      data.workshop_built ? 1 : 0, gathers, workers, inventory, skills].join('#');
+      data.workshop_built ? 1 : 0, gathers, workers, inventory, skills, fishing, fishingRank,
+      weather, visitors].join('#');
   }
 
   // 生育中だけ表示を書き換え、ボタンの作り直しでクリックが消えないようにする
   function updateFarmDynamic(data) {
     updateHud(data);
+    const fishButton = $('game-fish');
+    if (fishButton) fishButton.classList.toggle('fishing-ready', !!$('farm-canvas').dataset.fishingSpot);
     const hunger = Number(data.farm.hunger || 0);
     $('hunger-text').textContent = `${hunger}%`;
     $('hunger-bar-fill').style.width = `${Math.min(100, hunger)}%`;
@@ -806,6 +818,7 @@ import { createRoomScene } from './room3d.js?v=3d4';
     setHud('hud-level', `⭐ Lv.${farm.level}`);
     setHud('hud-hunger', `🍚 ${hunger}%`);
     setHud('hud-exp', `✦ ${farm.exp % 100}/100`);
+    if (data.weather) setHud('hud-weather', `${data.weather.emoji || '☀️'} ${data.weather.name || 'はれ'}`);
     const mathSkill = (data.skills || {}).math;
     const japaneseSkill = (data.skills || {}).japanese;
     if (mathSkill) setHud('hud-math-skill', `📐 Lv.${mathSkill.level}`);
@@ -836,11 +849,137 @@ import { createRoomScene } from './room3d.js?v=3d4';
     });
   }
 
+  function renderFishing(data) {
+    const root = $('farm-fishing');
+    if (!root) return;
+    root.innerHTML = '';
+    const profile = data.fishing_profile || {};
+    const summary = el('div', 'farm-card fishing-profile');
+    summary.appendChild(el('div', 'title', `🎣 腕前: ${profile.rank_name || 'さかな 見習い'}（Lv.${profile.rank || 1}）`));
+    summary.appendChild(el('div', 'desc',
+      `算数 Lv.${(data.skills || {}).math?.level || 1} ＋ 国語 Lv.${(data.skills || {}).japanese?.level || 1} = スキル力 ${profile.power || 2}`));
+    summary.appendChild(el('div', 'meta',
+      `成功率 ${Math.round((profile.success_rate || 0) * 100)}% ・ 漁獲ボーナス +${profile.yield_bonus || 0} ・ 大物率 ${Math.round((profile.big_fish_rate || 0) * 100)}%`));
+    summary.appendChild(el('div', 'event', '学習スキルが上がると、釣れる数と おおさかなの 確率が 増えます。'));
+    root.appendChild(summary);
+    (data.fishing || []).forEach((spot) => {
+      const card = el('div', 'farm-card');
+      card.appendChild(el('div', 'title', `${spot.emoji} ${spot.name}の釣り場`));
+      card.appendChild(el('div', 'desc', spot.description));
+      card.appendChild(el('div', 'meta', spot.ready ? '釣りできます！' : `あと ${spot.remaining} 秒`));
+      const button = el('button', 'small-btn' + (spot.ready ? ' sub' : ''));
+      button.type = 'button';
+      button.textContent = spot.ready ? 'いまの場所で釣る' : `あと ${spot.remaining} 秒`;
+      button.disabled = !spot.ready;
+      button.addEventListener('click', () => farmGame.fish(spot.key));
+      card.appendChild(button);
+      root.appendChild(card);
+    });
+  }
+
+  function renderWeather(data) {
+    const root = $('farm-weather');
+    if (!root) return;
+    const w = data.weather || {};
+    root.innerHTML = '';
+    const card = el('div', 'farm-card weather-card');
+    card.appendChild(el('div', 'title', `${w.emoji || '☀️'} きょうのおてんき: ${w.name || 'はれ'}`));
+    card.appendChild(el('div', 'desc', w.description || '毎日 牧場で 遊ぼう'));
+    card.appendChild(el('div', 'meta', w.hint || ''));
+    card.appendChild(el('div', 'meta',
+      `日付 ${w.date || '—'} ・ 作物の育ち方 ×${w.grow_factor ?? 1}`
+      + (w.friendship_bonus ? ` ・ ひょう客のきずな +${w.friendship_bonus}` : '')));
+    root.appendChild(card);
+  }
+
+  function renderCreatureGiftBar(data) {
+    const source = $('creature-gift-source');
+    if (!source) return;
+    const prev = source.value || state.creatureGift;
+    source.innerHTML = '';
+    (data.catalog.resources || [])
+      .filter((r) => ['food', 'dish'].includes(r.category) && (r.gift_value || 0) > 0)
+      .forEach((r) => {
+        const opt = document.createElement('option');
+        opt.value = r.key;
+        opt.textContent = `${r.emoji} ${r.name}（きずな+${r.gift_value}・${(data.inventory || {})[r.key] || 0}個）`;
+        source.appendChild(opt);
+      });
+    if ([...source.options].some((o) => o.value === prev)) source.value = prev;
+    state.creatureGift = source.value || 'vegetable';
+    source.onchange = () => { state.creatureGift = source.value; };
+    const amount = $('creature-gift-amount');
+    if (amount) {
+      state.creatureGiftAmount = Number(amount.value || 1);
+      amount.onchange = () => { state.creatureGiftAmount = Number(amount.value || 1); };
+    }
+    const info = $('creature-gift-info');
+    if (info) info.textContent = 'どうぶつ・ひょう客のカードから あげられます。なかよし度は 1回 +1、1日 最大 +2 まで。好物や天気も この上限を こえません。';
+  }
+
+  function renderVisitors(data) {
+    const root = $('farm-visitors');
+    if (!root) return;
+    root.innerHTML = '';
+    const visitors = data.visitors || [];
+    if (!visitors.length) {
+      root.appendChild(el('div', 'hint', 'ひょう客は 招待されるまで 広場に います。なかよし度を 少しずつ 上げてみてね。'));
+      return;
+    }
+    const bonus = Number((data.weather || {}).friendship_bonus || 0);
+    visitors.forEach((v) => {
+      const card = el('div', 'farm-card visitor-card');
+      card.dataset.visitorId = String(v.id);
+      card.appendChild(el('div', 'title', `${v.emoji} ${v.nickname}（${v.name}）`));
+      card.appendChild(el('div', 'desc',
+        `${v.greeting || 'ひょっこり あそびに 来たよ！'} / ${v.personality_emoji || '✨'} ${v.personality_name || ''}`));
+      const max = Number(v.bond_max || 10);
+      const bond = Number(v.bond || 0);
+      card.appendChild(el('div', 'meta relation',
+        `なかよし度 ${bond} / ${max}（${v.friendship_title || 'はじめまして'}）`));
+      const bar = el('div', 'mini-bar bond-bar');
+      const fill = el('div');
+      fill.style.width = `${Math.min(100, (bond / max) * 100)}%`;
+      fill.style.background = '#ef8fa8';
+      bar.appendChild(fill);
+      card.appendChild(bar);
+      card.appendChild(el('div', 'meta',
+        `好物: ${resLabel(v.favorite_gift)}${bonus ? ` ・ きょうは きずな +${bonus}` : ''}`
+        + ` ・ きょうの残り +${Number(v.gift_bond_left ?? 0)}`));
+      if (v.can_follow) card.appendChild(el('div', 'meta follow-note', '🐾 なかよし度が 高いので ついてきます'));
+
+      const giftBtn = el('button', 'small-btn sub visitor-gift-btn');
+      giftBtn.type = 'button';
+      giftBtn.textContent = `おくりもの（${resLabel(state.creatureGift)}）`;
+      giftBtn.disabled = !((data.inventory || {})[state.creatureGift] > 0)
+        || Number(v.gift_bond_left ?? 0) <= 0;
+      giftBtn.addEventListener('click', () => farmPost('/api/farm/gift-visitor', {
+        account_id: state.account.id, visitor_id: v.id,
+        resource: state.creatureGift, amount: state.creatureGiftAmount,
+      }));
+      card.appendChild(giftBtn);
+
+      const inviteBtn = el('button', 'small-btn visitor-invite-btn');
+      inviteBtn.type = 'button';
+      inviteBtn.textContent = v.can_invite ? '🐾 牧場に 招待する' : `なかよし度 ${max} で 招待できます`;
+      inviteBtn.disabled = !v.can_invite;
+      inviteBtn.addEventListener('click', () => farmPost('/api/farm/invite-visitor', {
+        account_id: state.account.id, visitor_id: v.id,
+      }));
+      card.appendChild(inviteBtn);
+      root.appendChild(card);
+    });
+  }
+
   function renderFarm(data) {
     if (!data) return;
     const farm = data.farm;
     const accountId = state.account.id;
+    (data.catalog.resources || []).forEach((res) => { RES_NAMES[res.key] = res.name; });
     updateHud(data);
+    renderWeather(data);
+    renderCreatureGiftBar(data);
+    renderVisitors(data);
 
     const status = $('farm-status');
     status.innerHTML = '';
@@ -855,6 +994,9 @@ import { createRoomScene } from './room3d.js?v=3d4';
     $('hunger-bar-fill').style.background = hunger >= 90 ? '#e74c3c' : hunger >= 70 ? '#f39c12' : '#4caf50';
 
     renderSkillStatus(data);
+    renderFishing(data);
+    const fishButton = $('game-fish');
+    if (fishButton) fishButton.classList.toggle('fishing-ready', !!$('farm-canvas').dataset.fishingSpot);
 
     const inventory = $('farm-inventory');
     inventory.innerHTML = '';
@@ -881,21 +1023,35 @@ import { createRoomScene } from './room3d.js?v=3d4';
     feedSource.onchange = updateFeedInfo;
     updateFeedInfo();
 
+    const dishMeta = (key) => (data.catalog.dishes || []).find((d) => d.key === key);
+    const dishEffectText = (dish) => {
+      const parts = [`空腹度-${dish.eat_value}`];
+      if (dish.effects?.exp) parts.push(`牧場EXP+${dish.effects.exp}`);
+      Object.entries(dish.effects?.skill_xp || {}).forEach(([key, value]) => {
+        parts.push(`${RES_NAMES[key] || key}XP+${value}`);
+      });
+      if (dish.effects?.resident_bond) parts.push(`住人のきずな+${dish.effects.resident_bond}`);
+      return parts.join(' / ');
+    };
+    const eatEffectText = (r) => {
+      const dish = dishMeta(r.key);
+      return dish ? dishEffectText({ ...r, effects: dish.effects }) : `空腹度-${r.eat_value}`;
+    };
     const eatSource = $('eat-source');
     const prevEat = eatSource.value;
     eatSource.innerHTML = '';
     (data.catalog.resources || [])
-      .filter((r) => r.category === 'food' && (r.eat_value || 0) > 0)
+      .filter((r) => ['food', 'dish'].includes(r.category) && (r.eat_value || 0) > 0)
       .forEach((r) => {
         const opt = document.createElement('option');
         opt.value = r.key;
-        opt.textContent = `${r.emoji} ${r.name}（空腹度-${r.eat_value}）`;
+        opt.textContent = `${r.emoji} ${r.name}（${eatEffectText(r)}）`;
         eatSource.appendChild(opt);
       });
     if ([...eatSource.options].some(o => o.value === prevEat)) eatSource.value = prevEat;
     const updateEatInfo = () => {
       const r = (data.catalog.resources || []).find(x => x.key === eatSource.value);
-      $('eat-info').textContent = r ? `1個で空腹度-${r.eat_value}` : '';
+      $('eat-info').textContent = r ? `1個で ${eatEffectText(r)}` : '';
     };
     eatSource.onchange = updateEatInfo;
     updateEatInfo();
@@ -957,14 +1113,16 @@ import { createRoomScene } from './room3d.js?v=3d4';
 
     const animals = $('farm-animals');
     animals.innerHTML = '';
-    const feedable = (data.catalog.resources || []).filter(r => ['vegetable','fruit','carrot','feed'].includes(r.key));
+    const feedable = (data.catalog.resources || []).filter(r => ['vegetable','fruit','carrot','feed','fish','big_fish'].includes(r.key));
     data.animals.forEach((animal) => {
       const card = el('div', 'farm-card');
       card.dataset.animalId = String(animal.id);
       const title = animal.nickname ? `${animal.emoji} ${animal.nickname}（${animal.name}）` : `${animal.emoji} ${animal.name}`;
       card.appendChild(el('div', 'title', title));
       const personality = animal.personality_name ? `${animal.personality_emoji || ''} ${animal.personality_name}` : '';
-      card.appendChild(el('div', 'meta', `${personality} ・ なかよし度 ${animal.bond ?? 0}`));
+      card.appendChild(el('div', 'meta',
+        `${personality} ・ なかよし度 ${animal.bond ?? 0}/10`
+        + `${animal.can_follow ? ' ・ 🐾 ついてきます' : ''}`));
       const need = animal.fullness_need || 80;
       const fullness = Number(animal.fullness || 0);
       card.appendChild(el('div', 'desc', `満腹度 ${fullness}% / ${need}%  ${animal.ready ? '（生産OK！）' : '（えさが必要）'}`));
@@ -995,6 +1153,17 @@ import { createRoomScene } from './room3d.js?v=3d4';
       feedRow.appendChild(sel);
       feedRow.appendChild(feedBtn);
       card.appendChild(feedRow);
+
+      const giftBtn = el('button', 'small-btn sub gift-creature-btn');
+      giftBtn.type = 'button';
+      giftBtn.textContent = `おくりもの（${resLabel(state.creatureGift)}）`;
+      giftBtn.disabled = !((data.inventory || {})[state.creatureGift] > 0)
+        || Number(animal.gift_bond_left ?? 0) <= 0;
+      giftBtn.addEventListener('click', () => farmPost('/api/farm/gift-animal', {
+        account_id: accountId, animal_id: animal.id,
+        resource: state.creatureGift, amount: state.creatureGiftAmount,
+      }));
+      card.appendChild(giftBtn);
 
       const button = el('button', 'small-btn' + (animal.ready ? ' sub' : ''));
       button.type = 'button';
@@ -1073,6 +1242,111 @@ import { createRoomScene } from './room3d.js?v=3d4';
       });
       return lack;
     };
+
+    function renderDishes() {
+      const root = $('farm-dishes');
+      if (!root) return;
+      const amount = Number($('dish-amount')?.value || 1);
+      root.innerHTML = '';
+      const dishes = data.catalog.dishes || [];
+      if (!dishes.length) {
+        root.appendChild(el('div', 'hint', 'まだ レシピが ありません。'));
+        return;
+      }
+      dishes.forEach((dish) => {
+        const card = el('div', 'farm-card');
+        card.dataset.dishKey = dish.key;
+        card.appendChild(el('div', 'title', `${dish.emoji} ${dish.name}`));
+        card.appendChild(el('div', 'desc', dish.description));
+        card.appendChild(el('div', 'meta', `材料: ${fmtRes(dish.ingredients)}`));
+        const eatValue = (data.catalog.resources || []).find((r) => r.key === dish.key)?.eat_value || 0;
+        card.appendChild(el('div', 'meta', `効果: ${dishEffectText({ eat_value: eatValue, effects: dish.effects })}`));
+        const lack = Object.entries(dish.ingredients || {})
+          .filter(([key, need]) => ((data.inventory || {})[key] || 0) < need * amount)
+          .map(([key, need]) => `${resLabel(key)} ${(data.inventory || {})[key] || 0}/${need * amount}`);
+        const button = el('button', 'small-btn' + (lack.length ? '' : ' sub'));
+        button.type = 'button';
+        button.disabled = lack.length > 0;
+        button.textContent = lack.length ? `材料不足: ${lack.join(' / ')}` : `つくる（${amount}こ）`;
+        button.addEventListener('click', () => farmPost('/api/farm/cook', {
+          account_id: accountId, dish: dish.key, amount,
+        }));
+        card.appendChild(button);
+        root.appendChild(card);
+      });
+    }
+    $('dish-amount').onchange = renderDishes;
+
+    function updateGiftInfo() {
+      const info = $('gift-info');
+      if (!info) return;
+      const source = (data.catalog.resources || []).find((r) => r.key === state.selectedGift);
+      const worker = (data.workers || []).find((w) => w.key === state.selectedGiftWorker);
+      document.querySelectorAll('.gift-worker-btn').forEach((button) => {
+        button.textContent = `おくりもの（${resLabel(state.selectedGift)}）`;
+        button.disabled = !((data.inventory || {})[state.selectedGift] > 0);
+      });
+      if (!source || !worker) {
+        info.textContent = '出会った住人と おくりものを えらんでね';
+        return;
+      }
+      const favorite = (worker.favorite_foods || []).includes(state.selectedGift);
+      info.textContent = `${worker.name} の きずな +${(source.gift_value || 0) * (state.selectedGiftAmount || 1)}`
+        + (favorite ? '（好物なので さらに +2×数）' : '');
+    }
+
+    function renderGiftControls() {
+      const source = $('gift-source');
+      const workerSelect = $('gift-worker');
+      if (!source || !workerSelect) return;
+      const prevResource = source.value || state.selectedGift;
+      source.innerHTML = '';
+      (data.catalog.resources || [])
+        .filter((r) => ['food', 'dish'].includes(r.category) && (r.gift_value || 0) > 0)
+        .forEach((r) => {
+          const opt = document.createElement('option');
+          opt.value = r.key;
+          opt.textContent = `${r.emoji} ${r.name}（きずな+${r.gift_value}）`;
+          source.appendChild(opt);
+        });
+      if ([...source.options].some((o) => o.value === prevResource)) source.value = prevResource;
+      state.selectedGift = source.value || 'vegetable';
+
+      const prevWorker = workerSelect.value || state.selectedGiftWorker;
+      workerSelect.innerHTML = '';
+      (data.workers || []).forEach((w) => {
+        const opt = document.createElement('option');
+        opt.value = w.key;
+        opt.textContent = `${w.emoji} ${w.name}（${w.relationship_name || 'はじめまして'}）`;
+        workerSelect.appendChild(opt);
+      });
+      if ([...workerSelect.options].some((o) => o.value === prevWorker)) workerSelect.value = prevWorker;
+      state.selectedGiftWorker = workerSelect.value || null;
+
+      const amountSelect = $('gift-amount');
+      state.selectedGiftAmount = Number(amountSelect?.value || 1);
+      source.onchange = () => { state.selectedGift = source.value; updateGiftInfo(); };
+      workerSelect.onchange = () => { state.selectedGiftWorker = workerSelect.value; updateGiftInfo(); };
+      if (amountSelect) amountSelect.onchange = () => {
+        state.selectedGiftAmount = Number(amountSelect.value || 1);
+        updateGiftInfo();
+      };
+      const send = $('gift-send-btn');
+      if (send) {
+        send.disabled = !state.selectedGiftWorker;
+        send.onclick = () => {
+          if (!state.selectedGiftWorker) return;
+          farmPost('/api/farm/gift-worker', {
+            account_id: accountId,
+            worker_key: state.selectedGiftWorker,
+            resource: state.selectedGift,
+            amount: state.selectedGiftAmount,
+          });
+        };
+      }
+      updateGiftInfo();
+    }
+
     const runToolAction = (action) => {
       if (action === 'water_crop') {
         const plot = farmGame.getSelectedPlot();
@@ -1182,6 +1456,23 @@ import { createRoomScene } from './room3d.js?v=3d4';
       card.appendChild(el('div', 'title', `${worker.emoji} ${worker.name}（${worker.role}）`));
       card.appendChild(el('div', 'desc', worker.description));
       card.appendChild(el('div', 'meta', `仕事: ${worker.work_interval}秒ごとに ${fmtRes(worker.yield)}`));
+      card.appendChild(el('div', 'meta relation', `きずな: ${worker.bond || 0}（${worker.relationship_name || 'はじめまして'}）`));
+      const favorites = (worker.favorite_foods || []).map((key) => resLabel(key)).join(' / ') || '—';
+      card.appendChild(el('div', 'meta', `好物: ${favorites}`));
+      if (worker.yield_bonus) {
+        card.appendChild(el('div', 'meta', `なかよし効果: 仕事 +${worker.yield_bonus}% / 間隔 -${worker.interval_cut}秒`));
+      }
+      const giftButton = el('button', 'small-btn sub gift-worker-btn');
+      giftButton.type = 'button';
+      giftButton.textContent = `おくりもの（${resLabel(state.selectedGift)}）`;
+      giftButton.disabled = !((data.inventory || {})[state.selectedGift] > 0);
+      giftButton.addEventListener('click', () => farmPost('/api/farm/gift-worker', {
+        account_id: accountId,
+        worker_key: worker.key,
+        resource: state.selectedGift,
+        amount: state.selectedGiftAmount,
+      }));
+      card.appendChild(giftButton);
       if (!worker.hired) {
         card.appendChild(el('div', 'meta', `雇うコスト: ${fmtCost(worker.hire_cost)}`));
         const button = el('button', 'small-btn');
@@ -1271,6 +1562,8 @@ import { createRoomScene } from './room3d.js?v=3d4';
       card.appendChild(button);
       buildings.appendChild(card);
     });
+    renderDishes();
+    renderGiftControls();
     renderGameToolbar();
     renderWorkshop();
     state.farmSignature = farmSignature(data);
@@ -1332,6 +1625,7 @@ import { createRoomScene } from './room3d.js?v=3d4';
   $('go-study-room').addEventListener('click', () => setView('drill'));
   $('go-farm-room').addEventListener('click', () => setView('farm'));
   $('farm-refresh').addEventListener('click', () => loadFarm());
+  $('game-fish').addEventListener('click', () => farmGame.fish());
 
   const AREA_NAMES = {
     field: '🌾 畑エリア', pasture: '🐄 どうぶつの牧場', village: '🏠 働き手のむら',

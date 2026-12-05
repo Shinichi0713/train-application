@@ -29,9 +29,10 @@ from .generator.registry import config, generate_quiz
 from .models import (
     AccountCreate, AnswerRequest, DeleteAccountRequest, FarmAccountRequest, FarmAnimalBuyRequest,
     FarmBuildingRequest, FarmBuyToolRequest, FarmCollectRequest, FarmCollectWorkerRequest, FarmConvertFeedRequest,
-    FarmEatRequest, FarmFeedAnimalRequest, FarmGatherRequest,
-    FarmHarvestRequest, FarmHireWorkerRequest, FarmPlantRequest, FarmShopBuyRequest, FarmToolActionRequest,
-    LoginRequest, MissionClaimRequest, QuizRequest,
+    FarmCookRequest, FarmEatRequest, FarmFeedAnimalRequest, FarmFishRequest, FarmGatherRequest,
+    FarmGiftAnimalRequest, FarmGiftRequest, FarmGiftVisitorRequest, FarmHarvestRequest,
+    FarmHireWorkerRequest, FarmInviteVisitorRequest, FarmPlantRequest, FarmShopBuyRequest,
+    FarmToolActionRequest, LoginRequest, MissionClaimRequest, QuizRequest,
 )
 from .store import ProgressStore
 
@@ -358,6 +359,11 @@ def farm_gather(request: FarmGatherRequest):
     return _farm_action(store.gather, request.account_id, request.spot)
 
 
+@app.post("/api/farm/fish")
+def farm_fish(request: FarmFishRequest):
+    return _farm_action(store.fishing, request.account_id, request.spot, request.on_boat)
+
+
 @app.post("/api/farm/expand")
 def farm_expand(request: FarmAccountRequest):
     return _farm_action(store.expand_farm, request.account_id)
@@ -371,6 +377,31 @@ def farm_hire_worker(request: FarmHireWorkerRequest):
 @app.post("/api/farm/collect-worker")
 def farm_collect_worker(request: FarmCollectWorkerRequest):
     return _farm_action(store.collect_worker, request.account_id, request.worker_key)
+
+
+@app.post("/api/farm/cook")
+def farm_cook(request: FarmCookRequest):
+    return _farm_action(store.cook, request.account_id, request.dish, request.amount)
+
+
+@app.post("/api/farm/gift-worker")
+def farm_gift_worker(request: FarmGiftRequest):
+    return _farm_action(store.gift_worker, request.account_id, request.worker_key, request.resource, request.amount)
+
+
+@app.post("/api/farm/gift-animal")
+def farm_gift_animal(request: FarmGiftAnimalRequest):
+    return _farm_action(store.gift_animal, request.account_id, request.animal_id, request.resource, request.amount)
+
+
+@app.post("/api/farm/gift-visitor")
+def farm_gift_visitor(request: FarmGiftVisitorRequest):
+    return _farm_action(store.gift_visitor, request.account_id, request.visitor_id, request.resource, request.amount)
+
+
+@app.post("/api/farm/invite-visitor")
+def farm_invite_visitor(request: FarmInviteVisitorRequest):
+    return _farm_action(store.invite_visitor, request.account_id, request.visitor_id)
 
 
 @app.post("/api/farm/convert-feed")

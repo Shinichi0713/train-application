@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import random
 import tempfile
 import unittest
 
@@ -464,6 +465,457 @@ class FarmTests(unittest.TestCase):
             self.store.plant(poor["id"], 0, "cabbage")
 
 
+class FishingTests(unittest.TestCase):
+    class FixedRng:
+        """釣りの判定をテストで固定するための疑似乱数。"""
+
+        def __init__(self, values):
+            self.values = list(values)
+            self.index = 0
+
+        def random(self):
+            value = self.values[min(self.index, len(self.values) - 1)]
+            self.index += 1
+            return value
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = ProgressStore(os.path.join(self.tmp.name, "fishing.sqlite3"))
+        self.account = self.store.create_account("つりびと", "1234")
+        self.aid = self.account["id"]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _connect(self):
+        import sqlite3
+        conn = sqlite3.connect(self.store.path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _set_ready(self, spot, seconds_ago=999):
+        from datetime import datetime, timedelta
+        moment = (datetime.now() - timedelta(seconds=seconds_ago)).isoformat(timespec="seconds")
+        conn = self._connect()
+        try:
+            conn.execute(
+                "INSERT INTO farm_fishing (account_id, spot, ready_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(account_id, spot) DO UPDATE SET ready_at = excluded.ready_at",
+                (self.aid, spot, moment),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _give(self, resource, amount):
+        conn = self._connect()
+        try:
+            conn.execute(
+                "INSERT INTO farm_inventory (account_id, resource, amount) VALUES (?, ?, ?) "
+                "ON CONFLICT(account_id, resource) DO UPDATE SET amount = amount + excluded.amount",
+                (self.aid, resource, amount),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_profile_and_roll_depend_on_subject_skills(self):
+        from study_app import farm as farm_catalog
+        beginner = farm_catalog.fishing_profile(1, 1)
+        master = farm_catalog.fishing_profile(5, 5)
+        self.assertEqual(beginner["power"], 2)
+        self.assertEqual(beginner["success_rate"], 0.5)
+        self.assertEqual(beginner["yield_bonus"], 0)
+        self.assertEqual(master["power"], 10)
+        self.assertGreater(master["success_rate"], beginner["success_rate"])
+        self.assertEqual(master["yield_bonus"], 4)
+        self.assertGreater(master["big_fish_rate"], beginner["big_fish_rate"])
+
+        spot = farm_catalog.FISHING_SPOTS["river"]
+        low = farm_catalog.roll_fishing(beginner, spot, rng=self.FixedRng([0.1, 0.9]))
+        high = farm_catalog.roll_fishing(master, spot, rng=self.FixedRng([0.1, 0.1]))
+        missed = farm_catalog.roll_fishing(beginner, spot, rng=self.FixedRng([0.9, 0.1]))
+        self.assertTrue(low["success"])
+        self.assertEqual(low["fish"], 2)
+        self.assertEqual(low["big_fish"], 0)
+        self.assertEqual(high["big_fish"], 2)
+        self.assertGreater(high["fish"], low["fish"])
+        self.assertFalse(missed["success"])
+        self.assertEqual(missed["fish"], 0)
+
+    def test_catch_uses_skills_and_waits_before_next_cast(self):
+        self._set_ready("river")
+        data = self.store.fishing(self.aid, "river", rng=self.FixedRng([0.1, 0.9]))
+        result = data["fishing_result"]
+        self.assertTrue(result["success"])
+        self.assertEqual(result["rank"], 1)
+        self.assertEqual(data["inventory"].get("fish", 0), 2)
+        river = next(f for f in data["fishing"] if f["key"] == "river")
+        self.assertFalse(river["ready"])
+        self.assertGreater(river["remaining"], 0)
+        with self.assertRaises(ValueError):
+            self.store.fishing(self.aid, "river")
+
+        for _ in range(7):
+            self.store.add_skill_xp(self.aid, "math", correct=True)
+            self.store.add_skill_xp(self.aid, "japanese", correct=True)
+        data = self.store.get_farm(self.aid)
+        self.assertEqual(data["fishing_profile"]["power"], 6)
+        self.assertGreater(data["fishing_profile"]["success_rate"], 0.5)
+
+        self._set_ready("river")
+        data = self.store.fishing(self.aid, "river", rng=self.FixedRng([0.1, 0.1]))
+        result = data["fishing_result"]
+        self.assertEqual(result["power"], 6)
+        self.assertEqual(result["big_fish"], 1)
+        self.assertEqual(data["inventory"]["fish"], 2 + 3)
+        self.assertEqual(data["inventory"]["big_fish"], 1)
+
+    def test_lake_needs_boat_only_when_fishing_from_it(self):
+        with self.assertRaises(ValueError):
+            self.store.fishing(self.aid, "lake", on_boat=True)
+
+        # ボートなしでも湖の岸からは釣れる
+        self._set_ready("lake")
+        data = self.store.fishing(self.aid, "lake", rng=self.FixedRng([0.1, 0.9]))
+        self.assertFalse(data["fishing_result"]["on_boat"])
+        self.assertEqual(data["inventory"].get("fish", 0), 3)
+
+        conn = self._connect()
+        try:
+            conn.execute(
+                "INSERT INTO farm_tools (account_id, tool_key, acquired_at) "
+                "VALUES (?, 'boat', datetime('now','localtime'))",
+                (self.aid,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self._set_ready("lake")
+        data = self.store.fishing(self.aid, "lake", on_boat=True, rng=self.FixedRng([0.1, 0.9]))
+        self.assertTrue(data["fishing_result"]["on_boat"])
+        self.assertEqual(data["inventory"].get("fish", 0), 7)  # 3 + (3 + ボート1)
+
+    def test_fish_is_food_feed_material_and_animal_feed(self):
+        from datetime import datetime
+        self.store.get_farm(self.aid)  # farm_state 行を作る
+        self._give("fish", 5)
+        conn = self._connect()
+        try:
+            conn.execute(
+                "UPDATE farm_state SET hunger = 100, hunger_updated_at = ? WHERE account_id = ?",
+                (datetime.now().isoformat(timespec="seconds"), self.aid),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        data = self.store.eat(self.aid, "fish", 1)
+        self.assertEqual(data["farm"]["hunger"], 82)
+        self.assertEqual(data["inventory"]["fish"], 4)
+
+        data = self.store.convert_to_feed(self.aid, "fish", 1)
+        self.assertEqual(data["inventory"]["fish"], 3)
+        self.assertEqual(data["inventory"]["feed"], 3)
+
+        self.store.add_points(self.aid, "テスト", 1000)
+        animal = self.store.buy_animal(self.aid, "chicken")["animals"][0]
+        data = self.store.feed_animal(self.aid, animal["id"], "fish", 1)
+        self.assertEqual(data["inventory"]["fish"], 2)
+        self.assertGreater(data["animals"][0]["fullness"], 0)
+
+
+class CookingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = ProgressStore(os.path.join(self.tmp.name, "cooking.sqlite3"))
+        self.account = self.store.create_account("りょうり", "1234")
+        self.aid = self.account["id"]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _connect(self):
+        import sqlite3
+        conn = sqlite3.connect(self.store.path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _give(self, resource, amount):
+        conn = self._connect()
+        try:
+            conn.execute(
+                "INSERT INTO farm_inventory (account_id, resource, amount) VALUES (?, ?, ?) "
+                "ON CONFLICT(account_id, resource) DO UPDATE SET amount = amount + excluded.amount",
+                (self.aid, resource, amount),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _meet(self, worker_key="taro"):
+        for i in range(5):
+            self.store.record("算数", 1, "calc_add", f"1+{i}", True, "2", "2", self.aid)
+        self.store.check_worker_encounters(self.aid, correct=True, streak=5)
+
+    def _set_hunger(self, value):
+        from datetime import datetime
+        self.store.get_farm(self.aid)  # farm_state 行を作る
+        conn = self._connect()
+        try:
+            conn.execute(
+                "UPDATE farm_state SET hunger = ?, hunger_updated_at = ? WHERE account_id = ?",
+                (value, datetime.now().isoformat(timespec="seconds"), self.aid),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _set_bond(self, worker_key, value):
+        conn = self._connect()
+        try:
+            conn.execute(
+                "UPDATE farm_workers SET bond = ? WHERE account_id = ? AND worker_key = ?",
+                (value, self.aid, worker_key),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _set_worker_ready(self, worker_key):
+        from datetime import datetime, timedelta
+        moment = (datetime.now() - timedelta(seconds=999)).isoformat(timespec="seconds")
+        conn = self._connect()
+        try:
+            conn.execute(
+                "UPDATE farm_workers SET ready_at = ? WHERE account_id = ? AND worker_key = ?",
+                (moment, self.aid, worker_key),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_catalog_defines_dishes_and_relationships(self):
+        from study_app import farm as farm_catalog
+        catalog = farm_catalog.catalog()
+        dish_keys = [dish["key"] for dish in catalog["dishes"]]
+        self.assertIn("vegetable_soup", dish_keys)
+        self.assertIn("big_fish_stew", dish_keys)
+        self.assertEqual([level["bond"] for level in catalog["relationship_levels"]], [0, 3, 6, 10])
+        self.assertEqual(farm_catalog.relationship_title(10), "たいせつな とも")
+        self.assertEqual(farm_catalog.relationship_info(3)["yield_bonus"], 10)
+        soup = farm_catalog.RESOURCE_META["vegetable_soup"]
+        self.assertEqual(soup["category"], "dish")
+        self.assertEqual(soup["feed_value"], 0)  # 料理は飼料にできない
+        self.assertGreater(soup["eat_value"], 0)
+
+    def test_cook_consumes_ingredients_and_adds_exp(self):
+        before_exp = self.store.get_farm(self.aid)["farm"]["exp"]
+        self._give("vegetable", 4)
+        data = self.store.cook(self.aid, "vegetable_soup", 2)
+        self.assertEqual(data["inventory"]["vegetable"], 0)
+        self.assertEqual(data["inventory"]["vegetable_soup"], 2)
+        self.assertEqual(data["farm"]["exp"], before_exp + 8)  # cook_exp 4 × 2
+        self.assertIn("野菜スープ", data["event"]["message"])
+        with self.assertRaises(ValueError):
+            self.store.cook(self.aid, "vegetable_soup")
+
+    def test_dish_eating_gives_hunger_exp_and_skill_xp(self):
+        from study_app import farm as farm_catalog
+        self._give("study_omurice", 1)
+        self._set_hunger(100)
+        before_exp = self.store.get_farm(self.aid)["farm"]["exp"]
+        before_skills = self.store.get_skills(self.aid)
+        data = self.store.eat(self.aid, "study_omurice", 1)
+        self.assertEqual(data["farm"]["hunger"], 100 - farm_catalog.DISHES["study_omurice"]["effects"]["hunger"])
+        self.assertEqual(data["farm"]["exp"], before_exp + 10)
+        skills = data["skills"]
+        self.assertEqual(skills["math"]["xp"], before_skills["math"]["xp"] + 1)
+        self.assertEqual(skills["japanese"]["xp"], before_skills["japanese"]["xp"] + 1)
+        self.assertEqual(data["inventory"]["study_omurice"], 0)
+
+    def test_dish_can_deepen_resident_bond(self):
+        self._meet()
+        self._give("milky_pudding", 1)
+        data = self.store.eat(self.aid, "milky_pudding", 1)
+        taro = next(w for w in data["workers"] if w["key"] == "taro")
+        self.assertEqual(taro["bond"], 1)
+        self.assertEqual(data["farm"]["exp"], 6)
+
+    def test_gift_requires_encounter_and_rewards_favorite(self):
+        self._give("vegetable", 3)
+        with self.assertRaises(ValueError):
+            self.store.gift_worker(self.aid, "taro", "vegetable")
+
+        self._meet()
+        data = self.store.gift_worker(self.aid, "taro", "vegetable", 1)
+        taro = next(w for w in data["workers"] if w["key"] == "taro")
+        self.assertEqual(taro["bond"], 4)  # gift_value 2 + 好物 2
+        self.assertEqual(taro["relationship_name"], "なじみ")
+        self.assertEqual(data["inventory"]["vegetable"], 2)
+        self.assertTrue(data["event"]["favorite"])
+
+        data = self.store.gift_worker(self.aid, "taro", "vegetable", 1)
+        taro = next(w for w in data["workers"] if w["key"] == "taro")
+        self.assertEqual(taro["bond"], 8)
+        self.assertEqual(taro["relationship_name"], "ともだち")
+
+        with self.assertRaises(ValueError):
+            self.store.gift_worker(self.aid, "taro", "wood")
+
+    def test_relationship_boosts_worker_yield_and_shortens_interval(self):
+        self.store.add_points(self.aid, "テスト", 1000)
+        self._meet()
+        self._set_bond("taro", 6)
+        self._give("vegetable", 10)
+        data = self.store.hire_worker(self.aid, "taro")
+        taro = next(w for w in data["workers"] if w["key"] == "taro")
+        self.assertEqual(taro["yield_bonus"], 20)
+        self.assertEqual(taro["interval_cut"], 10)
+        self._set_worker_ready("taro")
+        data = self.store.collect_worker(self.aid, "taro")
+        self.assertEqual(data["inventory"]["vegetable"], 14)  # 雇用で10消費 → round(12*1.2) を得る
+        self.assertIn("20%", data["event"]["message"])
+
+
+class WeatherVisitorTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = ProgressStore(os.path.join(self.tmp.name, "weather.sqlite3"))
+        self.account = self.store.create_account("おてんき", "1234")
+        self.aid = self.account["id"]
+        self.store.add_points(self.aid, "テスト", 1000)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _connect(self):
+        import sqlite3
+        conn = sqlite3.connect(self.store.path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _give(self, resource, amount):
+        conn = self._connect()
+        try:
+            conn.execute(
+                "INSERT INTO farm_inventory (account_id, resource, amount) VALUES (?, ?, ?) "
+                "ON CONFLICT(account_id, resource) DO UPDATE SET amount = amount + excluded.amount",
+                (self.aid, resource, amount),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_weather_is_daily_and_in_catalog(self):
+        from study_app import farm as farm_catalog
+        first = farm_catalog.weather_for(self.aid, "2026-11-29")
+        again = farm_catalog.weather_for(self.aid, "2026-11-29")
+        self.assertEqual(first["key"], again["key"])
+        self.assertIn(first["key"], farm_catalog.WEATHERS)
+        keys = [w["key"] for w in farm_catalog.catalog()["weather"]]
+        self.assertEqual(set(keys), set(farm_catalog.WEATHERS))
+        catalog = farm_catalog.catalog()
+        self.assertEqual(catalog["bond_max"], 10)
+        self.assertEqual(catalog["follow_bond"], 8)
+        self.assertEqual(catalog["gift_bond_daily_cap"], 2)
+
+        data = self.store.get_farm(self.aid)
+        self.assertIn(data["weather"]["key"], keys)
+        self.assertTrue(data["weather"]["date"])
+        self.assertIn("grow_factor", data["weather"])
+        again = self.store.get_farm(self.aid)
+        self.assertEqual(again["weather"]["key"], data["weather"]["key"])
+        self.assertEqual(len(data["visitors"]), 1)
+        visitor = data["visitors"][0]
+        self.assertIn(visitor["key"], farm_catalog.ANIMALS)
+        self.assertTrue(visitor["nickname"])
+        self.assertFalse(visitor["can_invite"])
+
+    def test_gift_visitor_grows_friendship_gradually_and_invite(self):
+        from study_app import farm as farm_catalog
+        self._give("vegetable", 6)
+        data = self.store.get_farm(self.aid)
+        visitor = data["visitors"][0]
+        weather = data["weather"]
+        animal_def = farm_catalog.ANIMALS[visitor["key"]]
+        favorite = ("vegetable" in animal_def.get("favorite_food", [])
+                    or visitor["favorite_gift"] == "vegetable")
+        raw = 1 + (1 if favorite else 0) + int(weather.get("friendship_bonus", 0))
+        expected = min(farm_catalog.GIFT_BOND_DAILY_CAP, raw)
+
+        data = self.store.gift_visitor(self.aid, visitor["id"], "vegetable", 1)
+        gifted = data["visitors"][0]
+        self.assertEqual(gifted["bond"], expected)
+        self.assertEqual(data["inventory"]["vegetable"], 5)
+        self.assertEqual(data["event"]["bond_gain"], expected)
+        self.assertEqual(data["event"]["gift_bond_left"], farm_catalog.GIFT_BOND_DAILY_CAP - expected)
+        self.assertTrue(data["event"]["favorite"] == favorite)
+
+        left = farm_catalog.GIFT_BOND_DAILY_CAP - expected
+        if left:
+            data = self.store.gift_visitor(self.aid, visitor["id"], "vegetable", 1)
+            self.assertEqual(data["visitors"][0]["bond"], farm_catalog.GIFT_BOND_DAILY_CAP)
+        with self.assertRaises(ValueError):
+            self.store.gift_visitor(self.aid, visitor["id"], "vegetable", 1)
+
+        with self.assertRaises(ValueError):
+            self.store.invite_visitor(self.aid, visitor["id"])
+
+        conn = self._connect()
+        try:
+            conn.execute("UPDATE farm_visitors SET bond = 10 WHERE id = ?", (visitor["id"],))
+            conn.commit()
+        finally:
+            conn.close()
+
+        data = self.store.invite_visitor(self.aid, visitor["id"])
+        self.assertEqual(len(data["animals"]), 1)
+        self.assertEqual(len(data["visitors"]), 1)
+        self.assertNotEqual(data["visitors"][0]["id"], visitor["id"])
+        self.assertEqual(data["animals"][0]["bond"], 10)
+        self.assertEqual(data["animals"][0]["nickname"], visitor["nickname"])
+
+    def test_bond_is_capped_per_day_and_animal_can_follow(self):
+        from study_app import farm as farm_catalog
+        self._give("vegetable", 10)
+        animal = self.store.buy_animal(self.aid, "chicken")["animals"][0]
+        data = self.store.gift_animal(self.aid, animal["id"], "vegetable", 5)
+        gifted = data["animals"][0]
+        self.assertLessEqual(data["event"]["bond_gain"], farm_catalog.GIFT_BOND_DAILY_CAP)
+        self.assertEqual(gifted["bond"], data["event"]["bond_gain"])
+        self.assertFalse(gifted["can_follow"])
+        self.assertEqual(data["inventory"]["vegetable"], 5)
+        with self.assertRaises(ValueError):
+            self.store.gift_animal(self.aid, animal["id"], "vegetable", 1)
+
+        conn = self._connect()
+        try:
+            conn.execute(
+                "UPDATE farm_animals SET bond = ?, bond_gift_date = ? WHERE id = ?",
+                (farm_catalog.FOLLOW_BOND - 2, "2000-01-01", animal["id"]),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        data = self.store.gift_animal(self.aid, animal["id"], "vegetable", 1)
+        followed = data["animals"][0]
+        self.assertEqual(followed["bond"], farm_catalog.FOLLOW_BOND)
+        self.assertTrue(followed["can_follow"])
+        self.assertTrue(data["event"]["can_follow"])
+
+    def test_dish_can_be_gifted_to_owned_animal(self):
+        self._give("milky_pudding", 1)
+        animal = self.store.buy_animal(self.aid, "chicken")["animals"][0]
+        data = self.store.gift_animal(self.aid, animal["id"], "milky_pudding", 1)
+        self.assertEqual(data["inventory"]["milky_pudding"], 0)
+        self.assertEqual(data["animals"][0]["bond"], 1)
+        self.assertEqual(data["event"]["bond_gain"], 1)
+        with self.assertRaises(ValueError):
+            self.store.gift_animal(self.aid, animal["id"], "wood", 1)
+
+
 class ApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -621,6 +1073,115 @@ class ApiTests(unittest.TestCase):
         poor = self._new_account("農場びんぼう")
         with self.assertRaises(HTTPException):
             self.main.farm_plant(FarmPlantRequest(account_id=poor["id"], plot=0, crop="cabbage"))
+
+    def test_fishing_api(self):
+        from fastapi import HTTPException
+        from study_app.models import FarmFishRequest
+        account = self._new_account("釣りAPI")
+        aid = account["id"]
+
+        data = self.main.get_farm(aid)
+        self.assertEqual([s["key"] for s in data["fishing"]], ["river", "lake"])
+        self.assertEqual(data["fishing_profile"]["power"], 2)
+        self.assertEqual([s["key"] for s in data["catalog"]["fishing_spots"]], ["river", "lake"])
+
+        data = self.main.farm_fish(FarmFishRequest(account_id=aid, spot="river"))
+        self.assertIn("success", data["fishing_result"])
+        self.assertIn("rank_name", data["fishing_result"])
+        self.assertFalse(next(f for f in data["fishing"] if f["key"] == "river")["ready"])
+        with self.assertRaises(HTTPException):  # クールダウン中
+            self.main.farm_fish(FarmFishRequest(account_id=aid, spot="river"))
+        with self.assertRaises(HTTPException):  # ボートなしで湖の上からは釣れない
+            self.main.farm_fish(FarmFishRequest(account_id=aid, spot="lake", on_boat=True))
+
+    def test_cooking_and_gift_api(self):
+        from fastapi import HTTPException
+        from study_app.models import FarmCookRequest, FarmEatRequest, FarmGiftRequest
+        account = self._new_account("料理API")
+        aid = account["id"]
+
+        data = self.main.get_farm(aid)
+        self.assertIn("vegetable_soup", [d["key"] for d in data["catalog"]["dishes"]])
+        self.assertEqual([level["bond"] for level in data["catalog"]["relationship_levels"]], [0, 3, 6, 10])
+
+        import sqlite3
+        conn = sqlite3.connect(self.main.store.path)
+        try:
+            conn.execute(
+                "INSERT INTO farm_inventory (account_id, resource, amount) VALUES (?, 'vegetable', 6)",
+                (aid,),
+            )
+            conn.execute(
+                "INSERT INTO farm_workers (account_id, worker_key, hired, met_at, bond) "
+                "VALUES (?, 'taro', 0, datetime('now','localtime'), 0)",
+                (aid,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        data = self.main.farm_cook(FarmCookRequest(account_id=aid, dish="vegetable_soup", amount=2))
+        self.assertEqual(data["inventory"]["vegetable_soup"], 2)
+        self.assertEqual(data["inventory"]["vegetable"], 2)
+
+        data = self.main.farm_eat(FarmEatRequest(account_id=aid, resource="vegetable_soup", amount=1))
+        self.assertEqual(data["inventory"]["vegetable_soup"], 1)
+        self.assertIn("空腹度", data["event"]["message"])
+
+        data = self.main.farm_gift_worker(FarmGiftRequest(
+            account_id=aid, worker_key="taro", resource="vegetable_soup", amount=1
+        ))
+        taro = next(w for w in data["workers"] if w["key"] == "taro")
+        self.assertEqual(taro["bond"], 5)  # gift_value 3 + 好物 2
+        self.assertEqual(taro["relationship_name"], "なじみ")
+
+        with self.assertRaises(HTTPException):
+            self.main.farm_cook(FarmCookRequest(account_id=aid, dish="unknown", amount=1))
+        with self.assertRaises(HTTPException):
+            self.main.farm_gift_worker(FarmGiftRequest(
+                account_id=aid, worker_key="hana", resource="vegetable_soup", amount=1
+            ))
+
+    def test_weather_and_visitor_api(self):
+        from fastapi import HTTPException
+        from study_app.models import FarmGiftVisitorRequest, FarmInviteVisitorRequest
+        account = self._new_account("天気API")
+        aid = account["id"]
+
+        data = self.main.get_farm(aid)
+        self.assertIn("weather", data)
+        visitor = data["visitors"][0]
+
+        import sqlite3
+        conn = sqlite3.connect(self.main.store.path)
+        try:
+            conn.execute(
+                "INSERT INTO farm_inventory (account_id, resource, amount) VALUES (?, 'milky_pudding', 2)", (aid,)
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        with self.assertRaises(HTTPException):
+            self.main.farm_invite_visitor(FarmInviteVisitorRequest(account_id=aid, visitor_id=visitor["id"]))
+
+        data = self.main.farm_gift_visitor(FarmGiftVisitorRequest(
+            account_id=aid, visitor_id=visitor["id"], resource="milky_pudding", amount=1
+        ))
+        self.assertGreater(data["visitors"][0]["bond"], 0)
+        self.assertEqual(data["inventory"]["milky_pudding"], 1)
+
+        conn = sqlite3.connect(self.main.store.path)
+        try:
+            conn.execute("UPDATE farm_visitors SET bond = 10 WHERE id = ?", (visitor["id"],))
+            conn.commit()
+        finally:
+            conn.close()
+
+        data = self.main.farm_invite_visitor(FarmInviteVisitorRequest(account_id=aid, visitor_id=visitor["id"]))
+        self.assertEqual(len(data["animals"]), 1)
+        self.assertEqual(len(data["visitors"]), 1)
+        self.assertNotEqual(data["visitors"][0]["id"], visitor["id"])
 
     def test_workshop_development_api(self):
         from fastapi import HTTPException

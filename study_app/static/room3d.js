@@ -161,6 +161,60 @@ export function createRoomScene({ canvas, overlay, state }) {
   const player = makePlayer();
   scene.add(player.g);
 
+  // はなさんの部屋には、かわいい女の子の はなさん も 座っている。
+  function makeHana() {
+    const g = new THREE.Group(); g.position.set(5.4, 0, -2.2);
+    const skin = 0xffdcc0, hair = 0xc46848, skirtColor = 0xf6a7c0;
+    rod(g, 0.5, 1.9, 0xffe7cf, -0.35, 0.95, 0);
+    rod(g, 0.5, 1.9, 0xffe7cf, 0.35, 0.95, 0);
+    box(g, 0.75, 0.35, 1.05, 0x885638, -0.35, 0.2, 0.18);
+    box(g, 0.75, 0.35, 1.05, 0x885638, 0.35, 0.2, 0.18);
+    const skirt = put(g, new THREE.CylinderGeometry(1.05, 1.4, 1.4, 14), mat(skirtColor), 0, 1.85, 0);
+    skirt.scale.z = 0.9;
+    rod(g, 0.85, 1.6, 0xef91ae, 0, 2.8, 0);
+    box(g, 1.1, 1.05, 0.22, mat(0xfff4e2), 0, 2.6, 0.75, { cast: false });
+    const armL = new THREE.Group(); armL.position.set(-1.05, 3.2, 0);
+    const armR = new THREE.Group(); armR.position.set(1.05, 3.2, 0);
+    [armL, armR].forEach((arm) => {
+      ball(arm, 0.38, 0xef91ae, 0, -0.1, 0, { cast: false });
+      rod(arm, 0.23, 1.25, skin, 0, -0.75, 0);
+    });
+    g.add(armL, armR);
+    ball(g, 0.9, skin, 0, 4.1, 0.05);
+    const backHair = ball(g, 1.15, hair, 0, 4.15, -0.35, { cast: false });
+    backHair.scale.set(1.05, 1.2, 0.95);
+    const cap = ball(g, 1.08, hair, 0, 4.5, -0.1, { cast: false });
+    cap.scale.set(1.05, 0.9, 1.05);
+    [-1.0, 1.0].forEach((x) => {
+      const lock = ball(g, 0.42, hair, x, 3.8, 0.3, { cast: false });
+      lock.scale.set(0.8, 1.9, 0.8);
+      ball(g, 0.28, 0xff7fa6, x * 1.08, 4.55, -0.2, { cast: false });
+    });
+    [-0.7, 0, 0.7].forEach((x, i) => {
+      const bang = ball(g, 0.45, hair, x, 4.6 - (i % 2) * 0.14, 0.8, { cast: false });
+      bang.scale.set(1, 0.8, 0.72);
+    });
+    for (let i = 0; i < 5; i++) {
+      const a = i * Math.PI * 2 / 5;
+      ball(g, 0.2, 0xffa8c0, 1.15 + Math.cos(a) * 0.28, 4.8 + Math.sin(a) * 0.28, 0.32, { cast: false });
+    }
+    ball(g, 0.14, 0xffe27a, 1.15, 4.8, 0.52, { cast: false });
+    [-0.4, 0.4].forEach((x) => {
+      const eye = new THREE.Group(); eye.position.set(x, 4.05, 0.82);
+      ball(eye, 0.28, 0xffffff, 0, 0, 0, { cast: false });
+      ball(eye, 0.18, 0x3a3a49, 0, 0, 0.2, { cast: false });
+      ball(eye, 0.08, 0xffffff, -0.06, 0.06, 0.34, { cast: false });
+      g.add(eye);
+    });
+    ball(g, 0.2, 0xff9aa5, -0.7, 3.7, 0.72, { cast: false }).scale.set(1, 0.5, 0.5);
+    ball(g, 0.2, 0xff9aa5, 0.7, 3.7, 0.72, { cast: false }).scale.set(1, 0.5, 0.5);
+    box(g, 0.32, 0.09, 0.09, 0xb85c5c, 0, 3.58, 0.9, { cast: false });
+    return { g, armL, armR };
+  }
+  const hana = makeHana();
+  hana.g.visible = false;
+  scene.add(hana.g);
+
   // もちものの箱（在庫に応じて並ぶ）
   const crates = [];
   function buildCrates(inventory) {
@@ -229,6 +283,9 @@ export function createRoomScene({ canvas, overlay, state }) {
     player.eyeR.scale.y = player.eyeL.scale.y;
     player.armL.rotation.x = Math.sin(t * 1.4) * 0.12 - (clock < restUntil ? 0.7 : 0);
     player.armR.rotation.x = -Math.sin(t * 1.4) * 0.12 + (clock < restUntil ? 0.7 : 0);
+    hana.g.rotation.y = Math.sin(t * 0.6) * 0.12;
+    hana.armL.rotation.x = Math.sin(t * 1.1) * 0.18;
+    hana.armR.rotation.x = -Math.sin(t * 1.1) * 0.18;
 
     const perked = clock < petUntil;
     catBody.scale.y = 0.85 + (perked ? 0.2 + Math.sin(t * 14) * 0.08 : Math.sin(t * 1.5) * 0.02);
@@ -266,6 +323,7 @@ export function createRoomScene({ canvas, overlay, state }) {
     rugMat.color.setHex(p.rug);
     sky.material.color.setHex(key === 'hana' ? 0xf7d9e6 : key === 'taro' ? 0xd9e9f5 : 0xbfe6f7);
     sunBall.position.x = key === 'taro' ? 1.95 : 1.4;
+    hana.g.visible = key === 'hana';
     buildCrates(inventory);
   }
   function onEnter() {

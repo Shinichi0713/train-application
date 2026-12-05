@@ -21,13 +21,15 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   const CAM_BEHIND = CAM_HALF_DEPTH - CAM_LOOK_Y / Math.tan(CAM_ELEV) - CAM_LOOK_AHEAD;
   const CAM_MARGIN = 130;
   const CHAR_SCALE = 2.3;
+  const LAKE = { x: 1180, z: 830, rx: 78, rz: 56 };
+  const FOLLOW_BOND_FALLBACK = 8;
   const ZONES = [
-    { key: 'field', name: '🌾 畑エリア', x: 30, y: 90, w: 660, h: 310, color: 0xf3e3bd, border: 0xd2c08f },
-    { key: 'pasture', name: '🐄 どうぶつの牧場', x: 760, y: 90, w: 500, h: 450, color: 0xdff0c8, border: 0x95c47a },
-    { key: 'village', name: '🏠 働き手のむら', x: 1330, y: 90, w: 440, h: 450, color: 0xf8e7cb, border: 0xd8b98a },
-    { key: 'forest', name: '🌲 もりと こうみゃく', x: 30, y: 470, w: 660, h: 470, color: 0xd6ecc8, border: 0x8fbd80 },
-    { key: 'plaza', name: '🌻 ひろば', x: 760, y: 590, w: 1010, h: 350, color: 0xedf2c6, border: 0xb4c98a },
-    { key: 'workshop', name: '🔧 道具工房', x: 1540, y: 600, w: 220, h: 330, color: 0xf9e6bd, border: 0xd5ad5f },
+    { key: 'field', name: '🌾 畑エリア', x: 30, y: 90, w: 660, h: 310, color: 0xc4e79a, border: 0x8fbe6d },
+    { key: 'pasture', name: '🐄 どうぶつの牧場', x: 760, y: 90, w: 500, h: 450, color: 0xb9e39a, border: 0x76b565 },
+    { key: 'village', name: '🏠 働き手のむら', x: 1330, y: 90, w: 440, h: 450, color: 0xe4edc2, border: 0xb8cf91 },
+    { key: 'forest', name: '🌲 もりと こうみゃく', x: 30, y: 470, w: 660, h: 470, color: 0xb9dcae, border: 0x74aa6a },
+    { key: 'plaza', name: '🌻 どうぶつひろば', x: 760, y: 590, w: 1010, h: 350, color: 0xd8edb0, border: 0x9ec37d },
+    { key: 'workshop', name: '🔧 道具工房', x: 1540, y: 600, w: 220, h: 330, color: 0xe7dfad, border: 0xc3b26f },
   ];
   const AREA_TARGETS = {
     field: { x: 360, y: 250 }, pasture: { x: 1010, y: 300 }, village: { x: 1550, y: 300 },
@@ -56,6 +58,8 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   };
   const SHIRTS = { taro: 0x69a95e, hana: 0xef91ae, ken: 0x9b7648, mina: 0x6385b8, sora: 0xe0a33b };
   const HAT_COLORS = { taro: 0xe8c46b, hana: 0xe86f96, ken: 0x5a4632, mina: 0xf0b53f, sora: 0x4f8fc8 };
+  const FEMALE_WORKERS = new Set(['hana', 'mina']);
+  const FEMALE_HAIR = { hana: 0xc46848, mina: 0x5c4b80 };
   const CROP_COLORS = { cabbage: 0x9fd06d, tomato: 0xe8664f, strawberry: 0xef7f9c, sunflower: 0xf3c744 };
 
   // ---------------------------------------------------------------- three.js 基盤
@@ -142,8 +146,18 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   }
 
   // ---------------------------------------------------------------- 静的な世界
-  const ground = put(scene, new THREE.PlaneGeometry(WORLD.w + 500, WORLD.h + 500), mat(0xbfe0a2, { receive: true }), WORLD.w / 2, 0, WORLD.h / 2, { cast: false, receive: true });
+  const ground = put(scene, new THREE.PlaneGeometry(WORLD.w + 500, WORLD.h + 500), mat(0x9fd47a, { receive: true }), WORLD.w / 2, 0, WORLD.h / 2, { cast: false, receive: true });
   ground.rotation.x = -Math.PI / 2;
+
+  // 草原らしい ゆるやかな 色の波。畑・牧場・広場の 下地に 重ねる。
+  [
+    [160, 250, 180, 90, 0xb6de8c], [430, 330, 150, 80, 0xd0eaa2], [560, 170, 130, 70, 0xb3da85],
+    [900, 300, 200, 120, 0xa9db88], [1160, 180, 170, 90, 0xc4e79d],
+    [900, 780, 210, 110, 0xb2dd8d], [1300, 840, 220, 120, 0xc0e59a], [1600, 720, 190, 100, 0xaedb86],
+  ].forEach(([x, z, rx, rz, color]) => {
+    const patch = put(scene, new THREE.CylinderGeometry(rx, rx, 0.4, 28), mat(color, { receive: true }), x, 0.95, z, { cast: false, receive: true });
+    patch.scale.z = rz / rx;
+  });
 
   ZONES.forEach((z) => {
     flatPatch(scene, z.w, z.h, z.color, z.x + z.w / 2, z.y + z.h / 2, 26, 0.8);
@@ -169,6 +183,8 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     path.scale.y = 0.14;
   });
 
+  const ripples = [];
+  const flowDots = [];
   function makeTree(scale = 1) {
     const g = new THREE.Group();
     rod(g, 0.8 * scale, 8 * scale, 0x8a613b, 0, 4 * scale, 0);
@@ -178,13 +194,54 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     ball(g, 1.2 * scale, 0xffffff, -1.2 * scale, 15 * scale, 1.6 * scale, { transparent: true, opacity: 0.5 });
     return g;
   }
+  // 森エリアは木を密に植えて、草原の中の「もり」だとひと目で分かるようにする。
   [[80, 520, 1.1], [210, 570, 0.85], [620, 525, 1], [110, 880, 0.9], [600, 890, 1.05], [320, 505, 0.75], [500, 915, 0.8],
-    [90, 660, 0.9], [540, 760, 0.95], [250, 940, 0.8], [640, 620, 0.8]].forEach(([x, y, s]) => {
+    [90, 660, 0.9], [540, 760, 0.95], [250, 940, 0.8], [640, 620, 0.8],
+    [60, 730, 1.05], [280, 700, 1.15], [380, 880, 0.9], [660, 930, 1], [55, 940, 1.1], [330, 600, 0.85],
+    [625, 690, 1.05], [255, 810, 0.92], [665, 520, 0.9], [420, 955, 1]].forEach(([x, y, s]) => {
     const t = makeTree(s); t.position.set(x, 0, y); scene.add(t);
   });
   [[1420, 140], [1720, 500], [1370, 510]].forEach(([x, y]) => {
     const t = makeTree(0.72); t.position.set(x, 0, y); scene.add(t);
   });
+
+  // 森の中の小さな湖。大きな湖とは別の、景色を楽しむための池。
+  const forestLake = put(scene, new THREE.CylinderGeometry(48, 48, 1.2, 28), mat(0x82c9de), 575, 1.2, 845, { cast: false, receive: true });
+  forestLake.scale.z = 0.62;
+  ring(scene, 51, 0x6fae65, 575, 1.9, 845, 2).scale.y = 0.62;
+  [[-30, -4], [18, 12]].forEach(([dx, dz], i) => {
+    const r = ring(scene, 5, 0xdff5ff, 575 + dx, 2.1, 845 + dz, 1.2);
+    r.userData.phase = i * 1.7;
+    ripples.push(r);
+  });
+  [[525, 810], [615, 875], [555, 900]].forEach(([x, z]) => {
+    rod(scene, 0.5, 8, 0x6f9a5c, x, 4, z);
+    cone(scene, 0.65, 7, 0x8dbf6f, x + 3, 3.5, z + 2);
+  });
+
+  function makeSignboard(text, x, z, rotation = 0) {
+    const g = new THREE.Group();
+    rod(g, 1.3, 11, 0x8a5a32, 0, 5.5, 0);
+    box(g, 28, 13, 2.4, 0xd9a86a, 0, 13, 0);
+    box(g, 30, 1.8, 3, 0x8a5a32, 0, 19.6, 0);
+    const cv = document.createElement('canvas');
+    cv.width = 320; cv.height = 144;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#fff4d8'; ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.strokeStyle = '#a8713d'; ctx.lineWidth = 8; ctx.strokeRect(4, 4, cv.width - 8, cv.height - 8);
+    ctx.fillStyle = '#6b4423'; ctx.font = 'bold 62px sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, cv.width / 2, cv.height / 2 + 4);
+    const texture = new THREE.CanvasTexture(cv);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    const face = put(g, new THREE.PlaneGeometry(25, 11), new THREE.MeshBasicMaterial({ map: texture, transparent: true }), 0, 13, 1.35, { cast: false });
+    g.position.set(x, 0, z); g.rotation.y = rotation;
+    scene.add(g);
+    return g;
+  }
+  makeSignboard('もり →', 350, 495, 0);
+  makeSignboard('こうみゃく ↑', 505, 700, -0.2);
+  makeSignboard('こぼん いけ', 575, 770, 0.25);
 
   // 草・花はインスタンスで軽量に描画
   function scatterInstanced(geo, color, positions, scaleFn, colorFn) {
@@ -208,13 +265,17 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   }
   const grassPositions = [];
   const flowerPositions = [];
-  for (let i = 0; i < 240; i++) {
+  for (let i = 0; i < 900; i++) {
     const x = 24 + ((i * 233 + 47) % (WORLD.w - 48));
     const z = 24 + ((i * 181 + 83) % (WORLD.h - 48));
+    const inMainLake = ((x - LAKE.x) / (LAKE.rx + 8)) ** 2 + ((z - LAKE.z) / (LAKE.rz + 8)) ** 2 < 1;
+    const inForestLake = ((x - 575) / 52) ** 2 + ((z - 845) / 34) ** 2 < 1;
+    const inRiver = Math.abs(x - 706) < 38;
+    if (inMainLake || inForestLake || inRiver) continue;
     grassPositions.push({ x, y: 1.6, z, r: (i % 7) * 0.5 });
     if (i % 3 === 0) flowerPositions.push({ x: x + 7, y: 2.2, z: z + 5, r: i, i });
   }
-  scatterInstanced(new THREE.ConeGeometry(0.9, 4.2, 4), 0x7fbb6c, grassPositions, (p) => 0.7 + (p.r % 3) * 0.12);
+  scatterInstanced(new THREE.ConeGeometry(0.85, 3.8, 4), 0x6fbb62, grassPositions, (p) => 0.8 + (p.r % 3) * 0.18);
   scatterInstanced(new THREE.SphereGeometry(0.85, 6, 5), 0xffffff, flowerPositions, () => 0.9,
     (p) => [0xf291a5, 0xf6cf5b, 0xffffff, 0xa99be0][p.i % 4]);
 
@@ -238,7 +299,6 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   [775, 1245].forEach((x) => box(scene, 1.8, 1.8, 430, 0xe0b77d, x, 9, 315));
 
   // 湖と川（装飾。移動や当たり判定には影響しない）
-  const ripples = [];
   function waterRibbon(points, width, color, y, opacity = 1) {
     const left = [], right = [];
     points.forEach((p, i) => {
@@ -268,18 +328,33 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   box(scene, 118, 3.2, 30, 0xb58654, 706, 6.5, 560, { receive: true });
   [-52, 52].forEach((dx) => box(scene, 3, 10, 34, 0x8a623c, 706 + dx, 3.5, 560));
 
-  const lakeX = 1180, lakeZ = 830;
-  const lakeBed = put(scene, new THREE.CylinderGeometry(66, 66, 1.2, 32), mat(0xd8c79b), lakeX, 0.9, lakeZ, { cast: false, receive: true });
-  lakeBed.scale.z = 0.7;
-  const lakeWater = put(scene, new THREE.CylinderGeometry(58, 58, 1.4, 32), mat(0x8ad2e6, { transparent: true, opacity: 0.9 }), lakeX, 1.6, lakeZ, { cast: false, receive: true });
-  lakeWater.scale.z = 0.7;
-  const shore = ring(scene, 61, 0x8fbf86, lakeX, 1.85, lakeZ, 2.2);
-  shore.scale.y = 0.7;
-  [[-24, -8], [10, 14], [26, -14]].forEach(([dx, dz], i) => {
+  const lakeX = LAKE.x, lakeZ = LAKE.z;
+  const lakeZScale = LAKE.rz / LAKE.rx;
+  const lakeBed = put(scene, new THREE.CylinderGeometry(LAKE.rx + 9, LAKE.rx + 9, 1.2, 36), mat(0xd8c79b), lakeX, 0.9, lakeZ, { cast: false, receive: true });
+  lakeBed.scale.z = lakeZScale;
+  const lakeWater = put(scene, new THREE.CylinderGeometry(LAKE.rx, LAKE.rx, 1.4, 36), mat(0x8ad2e6, { transparent: true, opacity: 0.9 }), lakeX, 1.6, lakeZ, { cast: false, receive: true });
+  lakeWater.scale.z = lakeZScale;
+  const shore = ring(scene, LAKE.rx + 3, 0x8fbf86, lakeX, 1.85, lakeZ, 2.4);
+  shore.scale.y = lakeZScale;
+  [[-32, -10], [14, 18], [34, -16]].forEach(([dx, dz], i) => {
     const pad = ring(scene, 6, 0x76b96f, lakeX + dx, 1.98, lakeZ + dz, 1.6);
     pad.userData.phase = i;
     ripples.push(pad);
   });
+
+  // 川から湖へ つながる 小さな流れ。白い泡が 湖の ほうへ 流れていく。
+  const streamPoints = [
+    { x: 724, z: 680 }, { x: 800, z: 700 }, { x: 900, z: 738 }, { x: 1000, z: 778 }, { x: 1108, z: 810 },
+  ];
+  waterRibbon(streamPoints, 20, 0xd8c79b, 0.88);
+  waterRibbon(streamPoints, 12, 0x8ad2e6, 1.02, 0.92);
+  const streamCurve = new THREE.CatmullRomCurve3(streamPoints.map((p) => new THREE.Vector3(p.x, 2.3, p.z)));
+  for (let i = 0; i < 10; i++) {
+    const dot = put(scene, new THREE.SphereGeometry(1.6, 6, 5), mat(0xeafaff, { transparent: true, opacity: 0.85 }), 0, 2.3, 0, { cast: false });
+    dot.userData.t = i / 10;
+    dot.userData.speed = 0.055 + (i % 3) * 0.008;
+    flowDots.push(dot);
+  }
   [[700, 210], [710, 420], [705, 720], [716, 920]].forEach(([x, z], i) => {
     const r = ring(scene, 8, 0xe2f7ff, x, 1.95, z, 0.45);
     r.material.opacity = 0.55;
@@ -288,7 +363,7 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   });
 
   // 水域の判定。川は常に通行不可、湖はボートがあれば通行可能。
-  const LAKE_RX = 58, LAKE_RZ = 41, RIVER_HALF = 14, WATER_MARGIN = 8;
+  const LAKE_RX = LAKE.rx, LAKE_RZ = LAKE.rz, RIVER_HALF = 14, WATER_MARGIN = 8;
   function distToSegment(px, pz, a, b) {
     const dx = b.x - a.x, dz = b.z - a.z;
     const len2 = dx * dx + dz * dz || 1;
@@ -341,6 +416,12 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     waterNoticeAt = nowMs;
     say(pos.x, pos.y - 30, lake && !hasBoat ? '湖には ボートが 必要だよ' : '川は 歩いては 渡れないよ', 'pink');
   }
+  // 釣りができる場所を、ボートの有無も含めて判定する
+  function fishingSpotAt(pos, riding = false) {
+    if (riding || isInLake(pos, WATER_MARGIN + 12)) return 'lake';
+    if (isInRiver(pos, WATER_MARGIN + 22)) return 'river';
+    return '';
+  }
 
   // ボート（湖に入ったときだけ表示する）
   const boatGroup = new THREE.Group();
@@ -353,9 +434,10 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   boatGroup.visible = false;
   scene.add(boatGroup);
 
-  // 雲
+  // 雲（天気で色と枚数を変える）
   const clouds = [];
-  [[0, 150, 1], [520, 190, 0.75], [1120, 130, 1.1], [1650, 175, 0.85]].forEach(([x, y, s]) => {
+  [[0, 150, 1], [520, 190, 0.75], [1120, 130, 1.1], [1650, 175, 0.85],
+    [260, 175, 0.9], [830, 160, 0.7], [1410, 185, 1]].forEach(([x, y, s]) => {
     const g = new THREE.Group();
     ball(g, 11 * s, 0xffffff, -12 * s, 0, 0, { cast: false });
     ball(g, 15 * s, 0xffffff, 0, 3 * s, 0, { cast: false });
@@ -365,6 +447,87 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     scene.add(g);
     clouds.push(g);
   });
+
+  // 天候演出: その日の天気に合わせて空・光・雲・降るものを切り替える。
+  const WEATHER_VISUALS = {
+    sunny: { sky: 0xcfeaf7, fog: 0xe2f0d8, sun: 0xffe6b8, sunPower: 1.7, hemi: 1.45, cloud: 0xffffff, clouds: 4 },
+    cloudy: { sky: 0xd8dde0, fog: 0xdfe6dd, sun: 0xf2f0e5, sunPower: 1.05, hemi: 1.2, cloud: 0xd9dcd9, clouds: 6 },
+    rain: { sky: 0x9db4c0, fog: 0xb6c6c6, sun: 0xc8d7e0, sunPower: 0.7, hemi: 0.95, cloud: 0xa9b5ba, clouds: 7 },
+    snow: { sky: 0xdce9f3, fog: 0xeaf1f5, sun: 0xf3f7ff, sunPower: 0.85, hemi: 1.3, cloud: 0xf5f8fb, clouds: 6 },
+  };
+  let weatherKey = 'sunny';
+  const WEATHER_AREA = { x: 430, z: 300 };
+  const rainSeeds = Array.from({ length: 150 }, () => ({
+    x: (Math.random() - 0.5) * WEATHER_AREA.x, y: 20 + Math.random() * 250,
+    z: (Math.random() - 0.5) * WEATHER_AREA.z, speed: 150 + Math.random() * 110,
+  }));
+  const rainPositions = new Float32Array(rainSeeds.length * 6);
+  const rainGeo = new THREE.BufferGeometry();
+  rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
+  const rainLines = new THREE.LineSegments(
+    rainGeo, new THREE.LineBasicMaterial({ color: 0xd3efff, transparent: true, opacity: 0.6 })
+  );
+  rainLines.frustumCulled = false; rainLines.visible = false;
+  scene.add(rainLines);
+
+  const snowSeeds = Array.from({ length: 160 }, () => ({
+    x: (Math.random() - 0.5) * WEATHER_AREA.x, y: 20 + Math.random() * 250,
+    z: (Math.random() - 0.5) * WEATHER_AREA.z, speed: 24 + Math.random() * 26,
+  }));
+  const snowPositions = new Float32Array(snowSeeds.length * 3);
+  const snowGeo = new THREE.BufferGeometry();
+  snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPositions, 3));
+  const snowPoints = new THREE.Points(
+    snowGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 2.8, transparent: true, opacity: 0.95, depthWrite: false })
+  );
+  snowPoints.frustumCulled = false; snowPoints.visible = false;
+  scene.add(snowPoints);
+
+  function applyWeather(weather) {
+    const key = WEATHER_VISUALS[weather && weather.key] ? weather.key : 'sunny';
+    weatherKey = key;
+    const v = WEATHER_VISUALS[key];
+    scene.background.set(v.sky);
+    scene.fog.color.set(v.fog);
+    sun.color.set(v.sun);
+    sun.intensity = v.sunPower;
+    hemi.intensity = v.hemi;
+    clouds.forEach((c, i) => {
+      c.visible = i < v.clouds;
+      c.traverse((o) => { if (o.isMesh) o.material.color.set(v.cloud); });
+    });
+    rainLines.visible = key === 'rain';
+    snowPoints.visible = key === 'snow';
+    canvas.dataset.weather = key;
+  }
+
+  function updateWeatherFx(dt) {
+    if (rainLines.visible) {
+      rainSeeds.forEach((d, i) => {
+        d.y -= d.speed * dt;
+        if (d.y < 2) { d.y = 250 + Math.random() * 40; d.x = (Math.random() - 0.5) * WEATHER_AREA.x; }
+        const j = i * 6;
+        rainPositions[j] = camCenter.x + d.x;
+        rainPositions[j + 1] = d.y;
+        rainPositions[j + 2] = camCenter.z + d.z;
+        rainPositions[j + 3] = camCenter.x + d.x + 1.5;
+        rainPositions[j + 4] = d.y - 8;
+        rainPositions[j + 5] = camCenter.z + d.z;
+      });
+      rainGeo.attributes.position.needsUpdate = true;
+    }
+    if (snowPoints.visible) {
+      snowSeeds.forEach((d, i) => {
+        d.y -= d.speed * dt;
+        d.x += Math.sin(nowMs / 900 + i) * dt * 12;
+        if (d.y < 2) { d.y = 250 + Math.random() * 40; d.x = (Math.random() - 0.5) * WEATHER_AREA.x; }
+        snowPositions[i * 3] = camCenter.x + d.x;
+        snowPositions[i * 3 + 1] = d.y;
+        snowPositions[i * 3 + 2] = camCenter.z + d.z;
+      });
+      snowGeo.attributes.position.needsUpdate = true;
+    }
+  }
 
   function makeCottage(tone) {
     const palettes = {
@@ -418,7 +581,10 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   let currentArea = null;
   let scenery = [];
   let hasBoat = false;
+  let followBond = FOLLOW_BOND_FALLBACK;
   let waterNoticeAt = 0;
+  let fishingAnim = 0;
+  let currentFishingSpot = '';
 
   // 主人公だけ少し頭の大きい「ちび少年」にする。目はまばたきできるグループにまとめる。
   function makeHero(shirt) {
@@ -477,8 +643,99 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     return { g, armL, armR, legL, legR, eyeL, eyeR, smile, tool: null };
   }
 
+  // 女性の働き手は 長い髪・リボン・スカートのある かわいらしい ちびキャラにする。
+  function makeFemalePerson(key, shirt, withTool) {
+    const g = new THREE.Group();
+    const skin = 0xffdcc0;
+    const hairColor = FEMALE_HAIR[key] || 0xc46a4b;
+    const skirtColor = key === 'hana' ? 0xf6a7c0 : 0x8898d8;
+    const ribbonColor = key === 'hana' ? 0xff7fa6 : 0xf4c34e;
+    const armL = new THREE.Group(), armR = new THREE.Group();
+    const legL = new THREE.Group(), legR = new THREE.Group();
+
+    legL.position.set(-0.62, 1.45, 0); legR.position.set(0.62, 1.45, 0);
+    [legL, legR].forEach((leg) => {
+      rod(leg, 0.4, 2, 0xffe7cf, 0, -0.9, 0);
+      box(leg, 1.05, 0.5, 1.45, 0x885638, 0, -1.85, 0.25);
+    });
+    g.add(legL, legR);
+    const skirt = put(g, new THREE.CylinderGeometry(1.75, 2.45, 2.3, 14), mat(skirtColor), 0, 2.3, 0);
+    skirt.scale.z = 0.92;
+    rod(g, 1.35, 2.5, shirt, 0, 3.55, 0);
+    box(g, 1.65, 1.7, 0.3, mat(0xfff4e2), 0, 3.25, 1.18, { cast: false });
+    rod(g, 1.45, 0.34, ribbonColor, 0, 2.42, 0);
+
+    armL.position.set(-1.6, 4.05, 0); armR.position.set(1.6, 4.05, 0);
+    [armL, armR].forEach((arm) => {
+      ball(arm, 0.6, shirt, 0, -0.15, 0, { cast: false });
+      rod(arm, 0.36, 2, skin, 0, -1.05, 0);
+      ball(arm, 0.42, skin, 0, -2.05, 0);
+    });
+    g.add(armL, armR);
+
+    // 顔より一回り大きい髪の塊で「はげていない」ことがひと目で分かるようにする。
+    ball(g, 1.45, skin, 0, 5.35, 0.1);
+    const backHair = ball(g, 1.8, hairColor, 0, 5.4, -0.55, { cast: false });
+    backHair.scale.set(1.08, 1.25, 0.95);
+    const cap = ball(g, 1.72, hairColor, 0, 6.05, -0.18, { cast: false });
+    cap.scale.set(1.05, 0.9, 1.05);
+    [-1.6, 1.6].forEach((x) => {
+      const lock = ball(g, 0.72, hairColor, x, 4.85, 0.45, { cast: false });
+      lock.scale.set(0.82, 2.2, 0.85);
+      const tail = ball(g, 0.95, hairColor, x * 1.12, 5.5, -0.75, { cast: false });
+      tail.scale.set(0.95, 1.25, 0.9);
+      const tie = ball(g, 0.42, ribbonColor, x * 1.02, 6.15, -0.3, { cast: false });
+      tie.scale.set(1.1, 0.7, 0.8);
+    });
+    [-1.15, -0.4, 0.4, 1.15].forEach((x, i) => {
+      const bang = ball(g, 0.7, hairColor, x, 6.0 - (i % 2) * 0.25, 1.28, { cast: false });
+      bang.scale.set(1, 0.78, 0.72);
+    });
+    if (key === 'hana') {
+      // 花の髪飾り（はなさんだけ）
+      for (let i = 0; i < 5; i++) {
+        const a = i * Math.PI * 2 / 5;
+        ball(g, 0.32, 0xffa8c0, 2.0 + Math.cos(a) * 0.45, 6.35 + Math.sin(a) * 0.45, 0.55, { cast: false });
+      }
+      ball(g, 0.22, 0xffe27a, 2.0, 6.35, 0.82, { cast: false });
+    } else {
+      const bowL = ball(g, 0.45, ribbonColor, -2.05, 6.15, 0.2, { cast: false });
+      bowL.scale.set(1.3, 0.75, 0.6);
+      const bowR = ball(g, 0.45, ribbonColor, 2.05, 6.15, 0.2, { cast: false });
+      bowR.scale.set(1.3, 0.75, 0.6);
+      ball(g, 0.24, 0xfff0b8, 0, 6.2, 0.35, { cast: false });
+    }
+
+    function eye(x) {
+      const e = new THREE.Group();
+      e.position.set(x, 5.3, 1.45);
+      ball(e, 0.46, 0xffffff, 0, 0, 0, { cast: false });
+      ball(e, 0.31, 0x3a3a49, 0, -0.03, 0.3, { cast: false });
+      ball(e, 0.13, 0xffffff, -0.11, 0.12, 0.52, { cast: false });
+      box(e, 0.62, 0.1, 0.1, 0x5b3b2e, 0, 0.46, 0.12, { cast: false });
+      return e;
+    }
+    const eyeL = eye(-0.66), eyeR = eye(0.66);
+    g.add(eyeL, eyeR);
+    const blushL = ball(g, 0.33, 0xff9aa5, -1.1, 4.85, 1.3, { cast: false });
+    const blushR = ball(g, 0.33, 0xff9aa5, 1.1, 4.85, 1.3, { cast: false });
+    blushL.scale.set(1, 0.5, 0.5); blushR.scale.set(1, 0.5, 0.5);
+    const smile = box(g, 0.52, 0.14, 0.12, 0xb85c5c, 0, 4.72, 1.55, { cast: false });
+
+    let tool = null;
+    if (withTool) {
+      tool = new THREE.Group();
+      rod(tool, 0.22, 3.2, 0x8a5a32, 0, -1.4, 0);
+      box(tool, 2.4, 0.6, 0.6, 0xa9b2b8, 0.5, -2.9, 0);
+      tool.position.set(0, -2.1, 0.4);
+      armR.add(tool);
+    }
+    return { g, armL, armR, legL, legR, eyeL, eyeR, smile, tool };
+  }
+
   function makePerson(shirt, hatKey = null, withTool = false, hero = false) {
     if (hero) return makeHero(shirt);
+    if (FEMALE_WORKERS.has(hatKey)) return makeFemalePerson(hatKey, shirt, withTool);
     const g = new THREE.Group();
     const armL = new THREE.Group(), armR = new THREE.Group(), legL = new THREE.Group(), legR = new THREE.Group();
     rod(g, 1.5, 3.2, shirt, 0, 2.6, 0);
@@ -560,25 +817,72 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     return { g, parts };
   }
 
+  // 採集スポットは「ひと目で素材が分かる」ように大きめのジオラマにする。
+  // 子どもの最初の Mesh をクリック判定の台座に使うため、必ず先に追加する。
   function makeGather(key) {
     const g = new THREE.Group();
+    const baseColor = key === 'coal_mine' ? 0x77706a : key === 'iron_mine' ? 0x99a39b : key === 'quarry' ? 0xc3c9bb : 0xa9c58d;
+    put(g, new THREE.CylinderGeometry(10.5, 11.5, 2.6, 14), mat(baseColor), 0, 1.3, 0, { receive: true });
+
     if (key === 'forest') {
-      const t = makeTree(0.85); g.add(t);
+      // 木材: 切り株と、積み上げた丸太（年輪付き）と斧
+      const stump = put(g, new THREE.CylinderGeometry(3.4, 3.8, 4.6, 12), mat(0x9b6a3d), -3.6, 4.6, -1.8);
+      ring(g, 2.6, 0xe0b87e, -3.6, 7, -1.8, 0.35).rotation.x = Math.PI / 2;
+      [[2.6, 4.3, -1.2], [2.6, 7.2, -1.2], [2.6, 5.7, 2.2]].forEach(([x, y, z], i) => {
+        const log = put(g, new THREE.CylinderGeometry(1.85, 1.85, 8.5, 12), mat(0xb9834e), x, y, z);
+        log.rotation.z = Math.PI / 2;
+        log.rotation.y = i * 0.3;
+        const end = put(g, new THREE.CylinderGeometry(1.75, 1.75, 0.3, 12), mat(0xe8c28b), x + 4.3, y, z);
+        end.rotation.z = Math.PI / 2; end.rotation.y = i * 0.3;
+      });
+      const axe = new THREE.Group();
+      rod(axe, 0.3, 7, 0x8a5a32, 0, 3.5, 0);
+      box(axe, 2.6, 2, 0.7, 0xaeb8bd, 0.9, 7, 0);
+      axe.position.set(-6.8, 2.6, 3.4); axe.rotation.z = -0.5;
+      g.add(axe);
+      stump.castShadow = true;
     } else if (key === 'quarry') {
-      put(g, new THREE.DodecahedronGeometry(3.2, 0), mat(0x9aa7a2), 0, 2.6, 0);
-      put(g, new THREE.DodecahedronGeometry(2, 0), mat(0xb4beb6), 3, 1.7, 1.4);
-    } else if (key === 'coal') {
-      put(g, new THREE.DodecahedronGeometry(3, 0), mat(0x4d4a48), 0, 2.3, 0);
-      put(g, new THREE.DodecahedronGeometry(2, 0), mat(0x353332), 2.6, 1.5, -1);
-      rod(g, 0.5, 6, 0x8a5a32, -3.2, 3, 0);
+      // 石: 明るい灰色の大きな岩を積む。削れた面を白くして石材だと分かるようにする
+      [[-2.4, 4.4, -1, 4.6], [3.6, 3.6, 1.4, 3.2], [0.6, 8.2, -2.2, 2.7]].forEach(([x, y, z, r]) => {
+        const rock = put(g, new THREE.DodecahedronGeometry(r, 0), mat(0xaab5ac, { flatShading: true }), x, y, z);
+        rock.rotation.set(0.3 + x * 0.1, y * 0.2, 0.2);
+      });
+      ball(g, 1.1, 0xe3e9e0, -4.4, 6.4, 2.4, { cast: false });
+      ball(g, 0.8, 0xe3e9e0, 4.8, 5.8, -1.6, { cast: false });
+      rod(g, 0.32, 7, 0x8a5a32, -7, 4, 1);
+    } else if (key === 'coal_mine') {
+      // 石炭: 黒い塊と坑口。道具がなくても「黒い」と一目で分かる
+      put(g, new THREE.BoxGeometry(7, 5.5, 3), mat(0x2f2d2e), -1.4, 4, -4.4);
+      ball(g, 1.5, 0x141416, -1.4, 5.4, -2.7, { cast: false });
+      [[-3.2, 3.2, 2.4, 3.1], [2.6, 3.6, 1.4, 3.5], [0.4, 6.6, 1.6, 2.3], [5.4, 2.8, -1.2, 2.2]].forEach(([x, y, z, r]) => {
+        const lump = put(g, new THREE.DodecahedronGeometry(r, 0), mat(0x3c393a, { flatShading: true }), x, y, z);
+        lump.rotation.set(x * 0.2, y * 0.3, z * 0.2);
+      });
+      const pick = new THREE.Group();
+      rod(pick, 0.3, 8, 0x8a5a32, 0, 4, 0);
+      box(pick, 4.4, 0.7, 0.7, 0x9aa3a8, 0, 8, 0);
+      pick.position.set(-7.4, 2.6, 3); pick.rotation.z = -0.45;
+      g.add(pick);
     } else {
-      put(g, new THREE.DodecahedronGeometry(3, 0), mat(0xa9b6bc, { flatShading: true }), 0, 2.4, 0);
-      ball(g, 0.8, 0xc9873f, 1.6, 3.2, 1.5);
-      rod(g, 0.5, 6, 0x8a5a32, -3, 3, 0);
+      // 鉄: 金属光沢のある鉱石。茶色いサビとキラキラで石・石炭と区別する
+      [[-2.6, 4.2, -1.2, 3.8], [3.4, 3.8, 1.8, 3.2], [0.8, 7.6, -1.8, 2.5]].forEach(([x, y, z, r]) => {
+        const rock = put(g, new THREE.DodecahedronGeometry(r, 0), mat(0x6f7d84, { flatShading: true, emissive: 0x1b2429 }), x, y, z);
+        rock.rotation.set(0.4 + x * 0.1, y * 0.15, 0.3);
+      });
+      [[-4.6, 6, 1.6], [1.8, 6.6, 2.8], [4.8, 5.4, -0.6], [-0.4, 9, 0.4]].forEach(([x, y, z]) => {
+        const crystal = box(g, 1.7, 2.4, 1.7, mat(0xe0b36a, { emissive: 0x5a3510 }), x, y, z);
+        crystal.rotation.set(0.4, 0.7, 0.3);
+      });
+      const hammer = new THREE.Group();
+      rod(hammer, 0.3, 6.5, 0x8a5a32, 0, 3.2, 0);
+      box(hammer, 3, 1.1, 1.1, 0xc0c8cc, 0.6, 6.4, 0);
+      hammer.position.set(-7, 2.8, 2.6); hammer.rotation.z = -0.5;
+      g.add(hammer);
     }
-    const glow = ring(g, 4.6, 0xffd766, 0, 1.2, 0, 0.28);
+    const glow = ring(g, 8.6, 0xffd766, 0, 1.2, 0, 0.45);
     glow.visible = false;
     g.userData.glow = glow;
+    g.scale.setScalar(1.5);
     return g;
   }
 
@@ -622,9 +926,23 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     } else if (it.type === 'gather') {
       g = makeGather(it.gather.key);
       pick = g.children[0];
+    } else if (it.type === 'fishing') {
+      // 釣り場の小さな木道と竿。クリックすると近づいて操作パネルが開く。
+      g = new THREE.Group();
+      box(g, 26, 2, 22, 0xb98d5c, 0, 1.6, 0, { receive: true });
+      rod(g, 0.35, 11, 0x8b5a2c, 8, 7, -4);
+      const float = ball(g, 1.1, 0xff7d6b, 12, 2.6, -8, { cast: false });
+      g.userData.float = float;
+      pick = g.children[0];
     } else if (it.type === 'animal') {
       g = makeAnimal(it.animal.key).g;
       g.scale.setScalar(CHAR_SCALE);
+      pick = g.children[0];
+    } else if (it.type === 'visitor') {
+      g = makeAnimal(it.visitor.key).g;
+      g.scale.setScalar(CHAR_SCALE * 1.08);
+      const heart = ball(g, 0.55, 0xff91a8, 0, 7.4, 0, { cast: false });
+      g.userData.heart = heart;
       pick = g.children[0];
     } else if (it.type === 'worker') {
       const person = makePerson(SHIRTS[it.worker.key] || 0x78a77b, it.worker.key, true);
@@ -660,7 +978,9 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
       const n = document.createElement('div');
       n.className = 'farm-label';
       if (it.type === 'house') n.className += ' house-label';
+      if (it.type === 'fishing') n.className += ' fishing-label';
       if (it.type === 'animal') n.className += ' animal-label';
+      if (it.type === 'visitor') n.className += ' visitor-label';
       if (it.type === 'worker') n.className += ' worker-label';
       n.textContent = '';
       overlay.appendChild(n);
@@ -695,14 +1015,23 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
         if (g.userData.cropGroup) g.userData.cropGroup.rotation.z = Math.sin(nowMs / 520 + a.phase) * 0.035;
       } else if (it.type === 'gather') {
         if (g.userData.glow) g.userData.glow.visible = !!it.gather.ready && !it.gather.locked;
-      } else if (it.type === 'animal' || it.type === 'worker') {
+      } else if (it.type === 'animal' || it.type === 'worker' || it.type === 'visitor') {
         const label = labels.get(it.id);
         if (label) {
-          const name = it.type === 'animal' ? (it.animal.nickname || it.animal.name) : it.worker.name;
-          const mark = it.type === 'animal' ? (it.animal.ready ? it.animal.product_emoji || '✨' : '') : (it.worker.ready ? '✨' : '');
+          const name = it.type === 'visitor' ? `${it.visitor.nickname} ${it.visitor.bond || 0}/10`
+            : it.type === 'animal' ? (it.animal.nickname || it.animal.name) : it.worker.name;
+          const following = (it.type === 'animal' && it.animal?.can_follow)
+            || (it.type === 'visitor' && it.visitor?.can_follow);
+          const mark = it.type === 'visitor' ? (it.visitor.can_invite ? '💛' : following ? '🐾' : '')
+            : it.type === 'animal' ? (following ? '🐾' : it.animal.ready ? it.animal.product_emoji || '✨' : '')
+              : (it.worker.ready ? '✨' : '');
           label.textContent = `${name}${mark ? ' ' + mark : ''}`;
-          label.classList.toggle('ready', !!it.animal?.ready || !!it.worker?.ready);
+          label.classList.toggle('ready', !!it.visitor?.can_invite || !!it.animal?.ready || !!it.worker?.ready);
         }
+      } else if (it.type === 'fishing') {
+        const label = labels.get(it.id);
+        if (label) label.textContent = it.title;
+        if (g.userData.float) g.userData.float.position.y = 2.6 + Math.sin(nowMs / 380 + a.phase) * 0.5;
       } else if (it.type === 'house') {
         const label = labels.get(it.id);
         if (label) label.textContent = it.house.name;
@@ -751,16 +1080,42 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     if (next !== currentArea) { currentArea = next; if (areaListener) areaListener(next); }
   }
   function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+  // なかよし度が 高い どうぶつは 主人公の うしろについてくる。
+  function followTarget(slot) {
+    const back = 64 + Math.floor(slot / 4) * 24;
+    const side = [0, -32, 32, -54, 54][slot % 5];
+    let x = player.x, y = player.y;
+    if (player.facing === 'right') { x -= back; y += side; }
+    else if (player.facing === 'left') { x += back; y -= side; }
+    else if (player.facing === 'up') { y += back; x += side; }
+    else { y -= back; x -= side; }
+    return pushOutOfWater({
+      x: Math.max(30, Math.min(WORLD.w - 30, x)),
+      y: Math.max(30, Math.min(WORLD.h - 30, y)),
+    });
+  }
+
   function itemPos(it) {
     const a = anim.get(it.id);
     if (!a) return { x: it.x, y: it.y };
-    if (it.type === 'animal') {
+    if (it.type === 'animal' || it.type === 'visitor') {
       const hop = a.happy > 0 ? Math.abs(Math.sin((1.4 - a.happy) * 12)) * 5 : 0;
+      if (a.following && a.fx != null) {
+        return { x: a.fx, y: a.fy + Math.sin(nowMs / 350 + a.phase) * 2 - hop };
+      }
       return { x: it.x + a.ox, y: it.y + a.oy + Math.sin(nowMs / 350 + a.phase) * 2 - hop };
     }
     if (it.type === 'worker') return { x: it.x + a.ox, y: it.y + a.oy };
     if (it.type === 'gather') return { x: it.x, y: it.y + (a.oy || 0) };
     return { x: it.x, y: it.y };
+  }
+
+  // 好物を優先しつつ、持っている食材／料理をえらぶ
+  function giftResourceFor(data, favorite) {
+    const inv = data.inventory || {};
+    const gifts = (data.catalog?.resources || []).filter((r) =>
+      ['food', 'dish'].includes(r.category) && (r.gift_value || 0) > 0 && (inv[r.key] || 0) > 0);
+    return (gifts.find((r) => r.key === favorite) || gifts[0] || {}).key || favorite || 'vegetable';
   }
 
   function buildInteractables(data) {
@@ -820,11 +1175,38 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
         id: `animal-${a.id}`, type: 'animal', x, y, r: 34, animal: a,
         title: `${a.emoji} ${a.nickname || a.name}`,
         info: a.ready ? `${a.product_emoji} ${a.product} がとれます` : `満腹度 ${Number(a.fullness || 0)}% / ${Number(a.fullness_need || 80)}%`,
-        detail: `なかよし度 ${a.bond ?? 0} ・ えさ: ${resLabel(feedRes)}`,
+        detail: `なかよし度 ${a.bond ?? 0}/10${a.can_follow ? ' ・ 🐾 ついてくる' : ''} ・ えさ: ${resLabel(feedRes)}`,
         actions: [
           { label: 'えさをあげる', primary: !a.ready, run: () => farmPost('/api/farm/feed-animal', { account_id: accountId, animal_id: a.id, resource: feedRes, amount: 1 }) },
           { label: a.ready ? '集める' : 'まだ', primary: a.ready, disabled: !a.ready, run: () => farmPost('/api/farm/collect-animal', { account_id: accountId, animal_id: a.id }) },
         ],
+      });
+    });
+    // ひょう客は どうぶつひろばに 1日1頭 現れる。なかよし度 10 で 牧場の仲間に招待できる。
+    (data.visitors || []).forEach((v, i) => {
+      const x = 900 + (i % 2) * 210;
+      const y = 700 + Math.floor(i / 2) * 150;
+      const gift = giftResourceFor(data, v.favorite_gift);
+      const actions = [];
+      actions.push({
+        label: `おくりもの（${resLabel(gift)}）`,
+        primary: !v.can_invite,
+        run: () => farmPost('/api/farm/gift-visitor', {
+          account_id: accountId, visitor_id: v.id, resource: gift, amount: 1,
+        }),
+      });
+      if (v.can_invite) {
+        actions.push({
+          label: '🐾 牧場に 招待する', primary: true,
+          run: () => farmPost('/api/farm/invite-visitor', { account_id: accountId, visitor_id: v.id }),
+        });
+      }
+      items.push({
+        id: `visitor-${v.id}`, type: 'visitor', x, y, r: 38, visitor: v,
+        title: `${v.emoji} ${v.nickname}（${v.name}）`,
+        info: `${v.greeting || 'ひょっこり あそびに 来たよ！'} / ${v.personality_emoji || '✨'} ${v.personality_name || ''}`,
+        detail: `なかよし度 ${v.bond || 0}/10（${v.friendship_title || 'はじめまして'}）・ 好物: ${resLabel(v.favorite_gift)}${v.can_follow ? ' ・ 🐾 ついてくる' : ''}${v.can_invite ? ' ・ 招待できます！' : ''}`,
+        actions,
       });
     });
     HOUSES.forEach((house) => {
@@ -842,12 +1224,40 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
       const actions = [];
       if (!w.hired) actions.push({ label: '雇う', primary: true, run: () => farmPost('/api/farm/hire-worker', { account_id: accountId, worker_key: w.key }) });
       else actions.push({ label: w.ready ? '受け取る' : 'はたらき中', primary: w.ready, disabled: !w.ready, run: () => farmPost('/api/farm/collect-worker', { account_id: accountId, worker_key: w.key }) });
+      const gift = state.selectedGift;
+      if (gift && ((data.inventory || {})[gift] || 0) > 0) {
+        actions.push({
+          label: `おくりもの（${resLabel(gift)}）`,
+          run: () => farmPost('/api/farm/gift-worker', {
+            account_id: accountId, worker_key: w.key, resource: gift, amount: state.selectedGiftAmount || 1,
+          }),
+        });
+      }
+      const favorite = (w.favorite_foods || []).map((key) => resLabel(key)).join(' / ') || '—';
       items.push({
         id: `worker-${w.key}`, type: 'worker', x, y, r: 34, worker: w,
         title: `${w.emoji} ${w.name}`,
         info: !w.hired ? '出会った人。雇えます' : w.ready ? '仕事完了！' : `あと ${w.remaining} 秒`,
-        detail: w.hired ? '' : '雇用コストは下のカードでも確認できます',
+        detail: `きずな ${w.bond || 0}（${w.relationship_name || 'はじめまして'}）・ 好物: ${favorite}`,
         actions,
+      });
+    });
+    const fishProfile = data.fishing_profile || {};
+    [
+      { key: 'river', x: 660, y: 560, name: '🌊 川の釣り場', info: '川のほとりで 竿を出せます。歩いて川は渡れません。' },
+      { key: 'lake', x: 1180, y: 776, name: '💧 湖の釣り場', info: '湖のほとり、またはボートの上から つれます。' },
+    ].forEach((spot) => {
+      const status = (data.fishing || []).find((f) => f.key === spot.key);
+      const ready = !status || status.ready;
+      items.push({
+        id: `fishing-${spot.key}`, type: 'fishing', spot: spot.key, x: spot.x, y: spot.y, r: 42,
+        title: `🎣 ${spot.name}`,
+        info: spot.info,
+        detail: `腕前: ${fishProfile.rank_name || 'さかな 見習い'} ・ 成功率 ${Math.round((fishProfile.success_rate || 0.5) * 100)}%`,
+        actions: [{
+          label: ready ? '釣りをする' : `あと ${status.remaining} 秒`,
+          primary: ready, disabled: !ready, run: () => fish(spot.key),
+        }],
       });
     });
     interactables = items;
@@ -862,6 +1272,7 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
           phase: Math.random() * Math.PI * 2, nextDir: Math.random() * 2,
           blink: 0, blinkAt: 1 + Math.random() * 2, happy: 0, wave: 0, facing: 1,
           greetAt: 0, lastFullness: null, lastBond: null, lastHired: null, wasReady: null,
+          following: false, fx: null, fy: null, followSlot: 0,
         });
       }
     });
@@ -904,7 +1315,11 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
           a.happy = 1.3; say(it.x, it.y, 'よろしくね！', 'happy'); burst(it.x, it.y, ['🤝', '✨'], 5);
         }
         if (a.wasReady === false && ready) { a.wave = 1.4; say(it.x, it.y, '🎉 できたよ！', 'happy'); burst(it.x, it.y, ['✨', '👏'], 4); }
-        a.lastHired = hired; a.wasReady = ready;
+        const bond = Number(it.worker.bond || 0);
+        if (a.lastBond != null && bond > a.lastBond) {
+          a.happy = 1.3; say(it.x, it.y, '💛 きずなが ふかまった！', 'pink'); burst(it.x, it.y, ['💛', '♥', '✨'], 5);
+        }
+        a.lastBond = bond; a.lastHired = hired; a.wasReady = ready;
       } else if (it.type === 'gather') {
         const ready = !!it.gather.ready;
         if (a.wasReady === false && ready) burst(it.x, it.y, ['✨', '💫'], 3);
@@ -973,9 +1388,11 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     const working = !!it.worker?.hired && !it.worker?.ready;
     const wave = a.wave > 0 ? 1 + Math.sin(t * 22) * 0.35 : 0;
     const swing = working ? Math.sin(t * 7) * 0.9 : Math.sin(t * 2) * 0.16;
-    if (it.type === 'animal') {
-      const hop = it.animal.key === 'rabbit' ? Math.abs(Math.sin(t * 2.6)) * 0.5 + (happy ? Math.abs(Math.sin(t * 12)) * 0.6 : 0) : (happy ? Math.abs(Math.sin(t * 10)) * 0.5 : 0);
+    if (it.type === 'animal' || it.type === 'visitor') {
+      const kind = it.type === 'visitor' ? it.visitor.key : it.animal.key;
+      const hop = kind === 'rabbit' ? Math.abs(Math.sin(t * 2.6)) * 0.5 + (happy ? Math.abs(Math.sin(t * 12)) * 0.6 : 0) : (happy ? Math.abs(Math.sin(t * 10)) * 0.5 : 0);
       g.position.y = hop;
+      if (g.userData.heart) g.userData.heart.position.y = 7.4 + Math.sin(t * 3) * 0.7;
       g.rotation.y = a.facing < 0 ? -Math.PI / 2 : Math.PI / 2;
       const p = g.children[0];
       if (p && p.scale) p.scale.y = 1 + Math.sin(t * 2) * 0.025;
@@ -985,12 +1402,12 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
         g.traverse((o) => {
           if (o.type !== 'Group' || o === g) return;
           if (o.children.some((c) => c.geometry?.type === 'SphereGeometry') && o.position.y > 2.5) {
-            if (it.animal.key === 'chicken') o.rotation.x = Math.sin(t * 2.1) * 0.28 + (happy ? Math.sin(t * 14) * 0.25 : 0);
+            if (kind === 'chicken') o.rotation.x = Math.sin(t * 2.1) * 0.28 + (happy ? Math.sin(t * 14) * 0.25 : 0);
             else o.rotation.z = Math.sin(t * 5) * 0.25 + (happy ? Math.sin(t * 12) * 0.3 : 0);
           }
         });
       }
-      if (it.animal.key === 'cow') g.children.forEach((o) => { if (o.type === 'Group') o.rotation.z = Math.sin(t * 4) * 0.35 + (happy ? Math.sin(t * 14) * 0.4 : 0); });
+      if (kind === 'cow') g.children.forEach((o) => { if (o.type === 'Group') o.rotation.z = Math.sin(t * 4) * 0.35 + (happy ? Math.sin(t * 14) * 0.4 : 0); });
     } else if (it.type === 'worker') {
       g.rotation.y = a.facing < 0 ? -0.7 : 0.7;
       g.position.y = Math.sin(t * 2) * 0.12;
@@ -1082,7 +1499,7 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     riverPoints.forEach((p, i) => { if (i) ctx.lineTo(p.x * sx, p.z * sy); else ctx.moveTo(p.x * sx, p.z * sy); });
     ctx.stroke();
     ctx.fillStyle = '#8ad2e6';
-    ctx.beginPath(); ctx.ellipse(lakeX * sx, lakeZ * sy, 58 * sx, 41 * sy, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(lakeX * sx, lakeZ * sy, LAKE_RX * sx, LAKE_RZ * sy, 0, 0, Math.PI * 2); ctx.fill();
     const halfW = VIEW_H * aspect / 2;
     ctx.strokeStyle = '#e67e22'; ctx.lineWidth = 2;
     ctx.strokeRect((camCenter.x - halfW) * sx, (camCenter.z - CAM_AHEAD) * sy, halfW * 2 * sx, (CAM_AHEAD + CAM_BEHIND) * sy);
@@ -1118,6 +1535,12 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   }
 
   function updateObjects(dt) {
+    const followerSlots = new Map();
+    interactables
+      .filter((it) => (it.type === 'animal' || it.type === 'visitor')
+        && Number((it.animal || it.visitor || {}).bond || 0) >= followBond)
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .forEach((it, i) => followerSlots.set(it.id, i));
     // 主人公（ボートに乗っているときは少し浮かせる）
     const riding = hasBoat && isInLake(player, -4);
     const bob = player.moving ? Math.sin(player.step * 2) * 0.18 : Math.sin(nowMs / 650) * 0.08;
@@ -1127,6 +1550,9 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     boatGroup.visible = riding;
     const nearRiver = nearestRiver(player.x, player.y).dist <= RIVER_HALF + WATER_MARGIN + 4;
     canvas.dataset.waterState = riding ? 'lake' : nearRiver ? 'river-shore' : 'land';
+    currentFishingSpot = fishingSpotAt(player, riding);
+    canvas.dataset.fishingSpot = currentFishingSpot;
+    if (fishingAnim > 0) fishingAnim = Math.max(0, fishingAnim - dt);
     if (riding) {
       boatGroup.position.set(player.x, 1.8 + Math.sin(nowMs / 420) * 0.25, player.y);
       boatGroup.rotation.y = playerGroup.rotation.y;
@@ -1138,6 +1564,11 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     playerParts.legL.rotation.x = -swing; playerParts.legR.rotation.x = swing;
     playerParts.eyeL.scale.y = player.blink > 0 ? 0.15 : 1;
     playerParts.eyeR.scale.y = playerParts.eyeL.scale.y;
+    if (fishingGear) {
+      fishingGear.visible = fishingAnim > 0;
+      fishingGear.rotation.z = -0.75 + (fishingAnim > 0 ? Math.sin((1.4 - fishingAnim) * 10) * 0.32 : 0);
+      fishingGear.position.y = 5.6 + Math.sin(nowMs / 240) * 0.3;
+    }
 
     interactables.forEach((it) => {
       const a = anim.get(it.id);
@@ -1148,34 +1579,62 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
       if (a.blinkAt <= 0) { a.blink = 0.12; a.blinkAt = 1.8 + Math.random() * 3; }
       if (a.blink > 0) a.blink -= dt;
       const pos = itemPos(it);
-      const isActor = it.type === 'animal' || it.type === 'worker';
+      const isActor = it.type === 'animal' || it.type === 'worker' || it.type === 'visitor';
       if (isActor && !player.moving && dist(player, pos) < it.r + 32 && nowMs > a.greetAt) {
         a.greetAt = nowMs + 15000 + Math.random() * 8000;
         a.wave = 1.5; player.wave = 0.8;
-        const lines = it.type === 'animal'
-          ? (PERSONALITY_LINES[it.animal?.personality] || PERSONALITY_LINES.genki)
-          : it.worker?.ready
+        const lines = it.type === 'visitor'
+          ? [it.visitor.greeting || 'ひょっこり あそびに 来たよ！',
+            `なかよし度 ${it.visitor.bond || 0} / 10 だよ`,
+            ...(PERSONALITY_LINES[it.visitor.personality] || PERSONALITY_LINES.genki)]
+          : it.type === 'animal'
+            ? (PERSONALITY_LINES[it.animal?.personality] || PERSONALITY_LINES.genki)
+            : it.worker?.ready
             ? ['これ もっていってね！', 'やった！ できたよ', 'おつかれさま！']
-            : (WORKER_LINES[it.worker.key] || ['こんにちは！', 'がんばってるよ']);
-        say(pos.x, pos.y, lines[Math.floor(Math.random() * lines.length)], it.type === 'animal' ? 'pink' : 'white');
+            : Number(it.worker?.bond || 0) >= 10
+              ? ['いつも ありがとう！', 'あなたの となりが だいすき', 'また おしゃべり しようね']
+              : Number(it.worker?.bond || 0) >= 6
+                ? ['ともだちだね！', 'きょうも がんばろう', 'おすそわけ ある？']
+                : Number(it.worker?.bond || 0) >= 3
+                  ? ['おなじみさん、こんにちは', '牧場 しずかだね', 'いい 天気！']
+                  : (WORKER_LINES[it.worker.key] || ['こんにちは！', 'がんばってるよ']);
+        say(pos.x, pos.y, lines[Math.floor(Math.random() * lines.length)],
+          it.type === 'worker' ? 'white' : 'pink');
       }
-      if (it.type === 'animal') {
-        a.nextDir -= dt;
-        if (a.nextDir <= 0) {
-          a.vx = (Math.random() - 0.5) * 26; a.vy = (Math.random() - 0.5) * 18;
-          a.nextDir = 1.2 + Math.random() * 2.2;
+      if (it.type === 'animal' || it.type === 'visitor') {
+        const bond = Number((it.animal || it.visitor || {}).bond || 0);
+        if (followerSlots.has(it.id)) {
+          if (!a.following) {
+            a.following = true;
+            a.fx = it.x + a.ox; a.fy = it.y + a.oy;
+            a.wave = 1.2;
+            say(pos.x, pos.y, '🐾 ついていくよ！', 'pink');
+            burst(pos.x, pos.y, ['🐾', '💛', '♪'], 5);
+          }
+          a.followSlot = followerSlots.get(it.id);
+          const target = followTarget(a.followSlot);
+          const dx = target.x - a.fx, dy = target.y - a.fy;
+          const step = Math.min(1, dt * 3.4);
+          a.fx += dx * step; a.fy += dy * step;
+          if (Math.abs(dx) > 1.5) a.facing = dx > 0 ? 1 : -1;
+        } else {
+          if (a.following) { a.following = false; a.fx = null; a.fy = null; }
+          a.nextDir -= dt;
+          if (a.nextDir <= 0) {
+            a.vx = (Math.random() - 0.5) * 26; a.vy = (Math.random() - 0.5) * 18;
+            a.nextDir = 1.2 + Math.random() * 2.2;
+          }
+          const px = player.x - it.x, py = player.y - it.y;
+          const pd = Math.hypot(px, py);
+          if (bond >= 6 && pd > 56 && pd < 170) { a.vx += px / pd * 22 * dt; a.vy += py / pd * 16 * dt; }
+          a.vx = Math.max(-32, Math.min(32, a.vx)); a.vy = Math.max(-24, Math.min(24, a.vy));
+          if (Math.abs(a.vx) > 3) a.facing = a.vx > 0 ? 1 : -1;
+          a.ox += a.vx * dt; a.oy += a.vy * dt;
+          const limit = 18 + Math.min(40, bond * 2);
+          a.ox = Math.max(-limit, Math.min(limit, a.ox)); a.oy = Math.max(-limit, Math.min(limit, a.oy));
+          if (Math.abs(a.ox) >= limit) a.vx *= -0.8;
+          if (Math.abs(a.oy) >= limit) a.vy *= -0.8;
         }
-        const bond = Number(it.animal?.bond || 0);
-        const px = player.x - it.x, py = player.y - it.y;
-        const pd = Math.hypot(px, py);
-        if (bond >= 6 && pd > 56 && pd < 170) { a.vx += px / pd * 22 * dt; a.vy += py / pd * 16 * dt; }
-        a.vx = Math.max(-32, Math.min(32, a.vx)); a.vy = Math.max(-24, Math.min(24, a.vy));
-        if (Math.abs(a.vx) > 3) a.facing = a.vx > 0 ? 1 : -1;
-        a.ox += a.vx * dt; a.oy += a.vy * dt;
-        const limit = 18 + Math.min(40, bond * 2);
-        a.ox = Math.max(-limit, Math.min(limit, a.ox)); a.oy = Math.max(-limit, Math.min(limit, a.oy));
-        if (Math.abs(a.ox) >= limit) a.vx *= -0.8;
-        if (Math.abs(a.oy) >= limit) a.vy *= -0.8;
       } else if (it.type === 'worker') {
         a.ox = Math.sin(nowMs / 900 + a.phase) * 3;
         a.oy = Math.sin(nowMs / 700 + a.phase) * 2;
@@ -1190,9 +1649,16 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
       if (c.position.x > WORLD.w + 200) c.position.x = -200;
       c.position.y = 150 + Math.sin(nowMs / 2400 + i) * 5;
     });
+    updateWeatherFx(dt);
     ripples.forEach((r) => {
       const s = 1 + Math.sin(nowMs / 1100 + r.userData.phase) * 0.14;
       r.scale.x = s; r.scale.y = (r.userData.baseY ?? 1) * s;
+    });
+    flowDots.forEach((d) => {
+      d.userData.t = (d.userData.t + d.userData.speed * dt) % 1;
+      const p = streamCurve.getPoint(d.userData.t);
+      d.position.set(p.x, 2.4 + Math.sin(nowMs / 320 + d.userData.t * 12) * 0.25, p.z);
+      d.material.opacity = 0.45 + 0.4 * Math.sin(d.userData.t * Math.PI);
     });
     cottages.forEach((c, i) => {
       (c.userData.smoke || []).forEach((p, j) => {
@@ -1224,6 +1690,22 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   playerGroup.scale.setScalar(CHAR_SCALE);
   playerGroup.position.set(player.x, 0, player.y);
   scene.add(playerGroup);
+
+  // 釣りをしているときだけ見える竿と糸（プリミティブだけで表現）
+  const fishingGear = new THREE.Group();
+  rod(fishingGear, 0.14, 10, 0x8b5a2c, 0, 0, 0);
+  const fishingLine = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 5, 0), new THREE.Vector3(2.6, -5, 0),
+    ]),
+    new THREE.LineBasicMaterial({ color: 0xf7fbff }),
+  );
+  fishingGear.add(fishingLine);
+  ball(fishingGear, 0.75, 0xff7d6b, 2.6, -5, 0, { cast: false });
+  fishingGear.position.set(1.8, 5.6, 2.4);
+  fishingGear.rotation.z = -0.75;
+  fishingGear.visible = false;
+  playerGroup.add(fishingGear);
 
   function loop(ts) {
     if (!lastTs) lastTs = ts;
@@ -1309,6 +1791,32 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     camera.updateProjectionMatrix();
   });
 
+  // 釣りは水辺にいるときだけ実行する（湖はボート上でも可）
+  async function fish(spot) {
+    if (state.view !== 'farm' || !state.account) return;
+    const riding = hasBoat && isInLake(player, -4);
+    const here = fishingSpotAt(player, riding);
+    if (!here) {
+      say(player.x, player.y - 30, '🎣 川や 湖の ほとりへ いってね', 'pink');
+      return;
+    }
+    if (spot && spot !== here) {
+      say(player.x, player.y - 30, `${spot === 'river' ? '川' : '湖'}の ほとりで つってね`, 'pink');
+      return;
+    }
+    fishingAnim = 1.4;
+    player.wave = 0.7;
+    ensureLoop();
+    const result = await farmPost('/api/farm/fish', {
+      account_id: state.account.id, spot: here, on_boat: riding,
+    });
+    if (result && result.fishing_result && result.fishing_result.success) {
+      burst(player.x, player.y - 22, ['🐟', '💧', '✨'], 6);
+      say(player.x, player.y - 34, '🎣 とれた！', 'happy');
+      player.cheer = 0.7;
+    }
+  }
+
   // ---------------------------------------------------------------- 公開 API
   function travelTo(areaKey) {
     const target = AREA_TARGETS[areaKey];
@@ -1325,6 +1833,8 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   }
   function updateFromFarm(data) {
     hasBoat = (data.blueprints || []).some(b => b.key === 'boat' && b.owned);
+    followBond = Number(data.catalog?.follow_bond || FOLLOW_BOND_FALLBACK);
+    applyWeather(data.weather);
     buildInteractables(data); syncDynamic(); ensureLoop();
   }
   function getSelectedPlot() {
@@ -1340,9 +1850,16 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
       '/api/farm/buy-building': ['できたよ！', '🏠'], '/api/farm/buy-tool': ['手に入れた！', '🛠️'],
       '/api/farm/develop-tool': ['開発できた！', '🔧'], '/api/farm/expand': ['ひろがった！', '🌻'],
       '/api/farm/convert-feed': ['飼料にしたよ', '🌾'], '/api/farm/eat': ['おいしい！', '😋'],
-      '/api/farm/tool-action': ['やった！', '🔧'], '/api/farm/shop/buy': ['買えたよ！', '🛒'],
+      '/api/farm/fish': ['釣れた！', '🎣'], '/api/farm/tool-action': ['やった！', '🔧'],
+      '/api/farm/shop/buy': ['買えたよ！', '🛒'],
+      '/api/farm/gift-worker': ['きずなが ふかまった', '💛'], '/api/farm/gift-animal': ['なかよし度 UP！', '💛'],
+      '/api/farm/gift-visitor': ['よろこんでるよ！', '💛'], '/api/farm/invite-visitor': ['牧場の仲間だよ！', '🐾'],
     };
     let [text, emoji] = labels[path] || ['よし！', '✨'];
+    if (result?.event?.can_follow
+      && ['/api/farm/gift-animal', '/api/farm/gift-visitor', '/api/farm/feed-animal'].includes(path)) {
+      text = '🐾 ついてくるよ！'; emoji = '💛';
+    }
     if (path === '/api/farm/develop-tool' && payload.tool === 'boat') {
       text = 'ボートが できた！ 湖へ いけるよ'; emoji = '🛶';
     } else if (path === '/api/farm/develop-tool' && result) {
@@ -1364,8 +1881,9 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     burst(player.x, player.y - 20, ['✨', '💫', '♪'], 5);
     const targetId = path === '/api/farm/plant' || path === '/api/farm/harvest' ? `plot-${payload.plot}`
       : path === '/api/farm/gather' ? `gather-${payload.spot}`
-        : path === '/api/farm/feed-animal' || path === '/api/farm/collect-animal' ? `animal-${payload.animal_id}`
-          : path === '/api/farm/hire-worker' || path === '/api/farm/collect-worker' ? `worker-${payload.worker_key}` : null;
+        : ['/api/farm/feed-animal', '/api/farm/collect-animal', '/api/farm/gift-animal'].includes(path) ? `animal-${payload.animal_id}`
+          : ['/api/farm/gift-visitor', '/api/farm/invite-visitor'].includes(path) ? `visitor-${payload.visitor_id}`
+            : path === '/api/farm/hire-worker' || path === '/api/farm/collect-worker' ? `worker-${payload.worker_key}` : null;
     const it = targetId && interactables.find((x) => x.id === targetId);
     if (it) {
       const pos = itemPos(it);
@@ -1382,6 +1900,16 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
         burst(pos.x, pos.y, ['✨', '👏', '🤝'], 5);
         const st = anim.get(targetId); if (st) { st.happy = 1.3; st.wave = 1.4; }
       }
+      if (path === '/api/farm/gift-animal' || path === '/api/farm/gift-visitor') {
+        say(pos.x, pos.y, result?.event?.message || 'ありがとう！', 'pink');
+        burst(pos.x, pos.y, ['💛', '🍽️', '✨'], 6);
+        const st = anim.get(targetId); if (st) st.happy = 1.4;
+      }
+      if (path === '/api/farm/invite-visitor') {
+        say(pos.x, pos.y, 'ずっと いっしょだよ！', 'happy');
+        burst(pos.x, pos.y, ['🐾', '💛', '🎉'], 7);
+        const st = anim.get(targetId); if (st) { st.happy = 1.5; st.wave = 1.4; }
+      }
     }
   }
   function onEnter() {
@@ -1391,7 +1919,7 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   }
 
   return {
-    updateFromFarm, hidePanel, getSelectedPlot, reactToAction, onEnter,
+    updateFromFarm, hidePanel, getSelectedPlot, reactToAction, onEnter, fish,
     travelTo, setAreaListener(fn) { areaListener = fn; refreshArea(); },
     setWorkshopListener(fn) { workshopListener = fn; },
     setHouseListener(fn) { houseListener = fn; },
