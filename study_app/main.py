@@ -27,7 +27,7 @@ from .config import DB_PATH, STATIC_DIR
 from .generator.base import answers_match
 from .generator.registry import config, generate_quiz
 from .models import (
-    AccountCreate, AnswerRequest, DeleteAccountRequest, FarmAccountRequest, FarmAnimalBuyRequest,
+    AccountAgeRequest, AccountCreate, AnswerRequest, DeleteAccountRequest, FarmAccountRequest, FarmAnimalBuyRequest,
     FarmBuildingRequest, FarmBuyToolRequest, FarmCollectRequest, FarmCollectWorkerRequest, FarmConvertFeedRequest,
     FarmCookRequest, FarmEatRequest, FarmFeedAnimalRequest, FarmFishRequest, FarmGatherRequest,
     FarmGiftAnimalRequest, FarmGiftRequest, FarmGiftVisitorRequest, FarmHarvestRequest,
@@ -95,6 +95,50 @@ def _handle_account_error(error: Exception) -> None:
     raise error
 
 
+# ---------------- チャレンジ（学年と年齢の差でポイント増減） ----------------
+def _expected_grade(age: int) -> int:
+    """年齢から想定される学年（6さい入学 → 7さい小1 ... 12さい小6）。"""
+    return max(1, min(6, int(age) - 6))
+
+
+def _challenge_for(account: Optional[dict], grade: int) -> dict:
+    """選択した学年と年齢から想定される学年を比べて、ポイント倍率を返す。"""
+    age = account.get("age") if account else None
+    if not age:
+        return {
+            "active": False,
+            "age": None,
+            "expected_grade": None,
+            "selected_grade": grade,
+            "difference": 0,
+            "multiplier": 1.0,
+            "percent": 0,
+            "label": "ふつう",
+        }
+    expected = _expected_grade(age)
+    difference = grade - expected
+    if difference >= 2:
+        multiplier, label = 1.5, "すごいチャレンジ"
+    elif difference == 1:
+        multiplier, label = 1.3, "チャレンジ"
+    elif difference == 0:
+        multiplier, label = 1.0, "ふつう"
+    elif difference == -1:
+        multiplier, label = 0.8, "やさしめ"
+    else:
+        multiplier, label = 0.6, "ゆっくり"
+    return {
+        "active": True,
+        "age": age,
+        "expected_grade": expected,
+        "selected_grade": grade,
+        "difference": difference,
+        "multiplier": multiplier,
+        "percent": int(round((multiplier - 1) * 100)),
+        "label": label,
+    }
+
+
 @app.get("/")
 def index():
     return FileResponse(STATIC_DIR / "index.html")
@@ -115,8 +159,16 @@ def list_accounts():
 def create_account(request: AccountCreate):
     if any(item["nickname"] == request.nickname for item in store.list_accounts()):
         raise HTTPException(status_code=400, detail="同じなまえのアカウントがあります")
-    account = store.create_account(request.nickname, request.pin)
+    account = store.create_account(request.nickname, request.pin, request.age)
     return store.login(account["id"], request.pin, trusted=True)
+
+
+@app.post("/api/accounts/{account_id}/age")
+def set_account_age(account_id: int, request: AccountAgeRequest):
+    try:
+        return store.set_account_age(account_id, request.age)
+    except LookupError as error:
+        _handle_account_error(error)
 
 
 @app.get("/api/accounts/{account_id}")
@@ -170,7 +222,7 @@ def claim_mission(request: MissionClaimRequest):
 # ---------------- クイズ ----------------
 @app.post("/api/quiz")
 def create_quiz(request: QuizRequest):
-    _account_or_404(request.account_id)
+    account = _account_or_404(request.account_id)
     topics = request.topics
     if request.adaptive:
         weak = store.weak_topics(request.account_id, subject=request.subject, grade=request.grade, limit=5)
@@ -201,6 +253,7 @@ def create_quiz(request: QuizRequest):
         "total": len(questions),
         "questions": [q.public() for q in questions],
         "adaptive": bool(request.adaptive),
+        "challenge": _challenge_for(account, request.grade),
     }
 
 
@@ -213,6 +266,8 @@ def answer(quiz_id: str, request: AnswerRequest):
 
     account_id = quiz["account_id"]
     account = _account_or_404(account_id)
+    challenge = _challenge_for(account, quiz["grade"])
+    multiplier = challenge["multiplier"]
 
     # 二重送信でもポイントが増えないようにする
     if question.id in quiz["answered"]:
@@ -223,6 +278,7 @@ def answer(quiz_id: str, request: AnswerRequest):
             "answered": len(quiz["answered"]),
             "total": len(quiz["order"]),
             "earned": 0,
+            "challenge": challenge,
             "account": account,
             "encounters": [],
             "skills": store.get_skills(account_id),
@@ -244,6 +300,14 @@ def answer(quiz_id: str, request: AnswerRequest):
         correct_count = sum(1 for value in quiz["answered"].values() if value)
 
     # 正解10点／連続5回ごとにボーナス5点／間違えても参加点2点
+    # チャレンジ倍率は獲得ポイントすべてに同じようにかける
+    challenge_suffix = "" if multiplier == 1.0 else f"（{challenge['label']}）"
+
+    def award(reason: str, amount: int) -> int:
+        adjusted = max(0, int(round(amount * multiplier)))
+        store.add_points(account_id, reason + challenge_suffix, adjusted)
+        return adjusted
+
     if correct:
         streak = account["streak"] + 1
         base, reason = 10, "正解"
@@ -253,10 +317,9 @@ def answer(quiz_id: str, request: AnswerRequest):
         base, reason = 2, "がんばり点数"
         bonus = 0
     store.set_streak(account_id, streak)
-    store.add_points(account_id, reason, base)
+    earned = award(reason, base)
     if bonus:
-        store.add_points(account_id, "連続正解ボーナス", bonus)
-    earned = base + bonus
+        earned += award("連続正解ボーナス", bonus)
 
     if completed:
         rate = correct_count / len(quiz["order"])
@@ -266,8 +329,7 @@ def answer(quiz_id: str, request: AnswerRequest):
             completion = ("よくできたボーナス", 20)
         else:
             completion = ("がんばりボーナス", 10)
-        store.add_points(account_id, completion[0], completion[1])
-        earned += completion[1]
+        earned += award(completion[0], completion[1])
 
     encounters = store.check_worker_encounters(account_id, correct, streak)
     return {
@@ -277,6 +339,7 @@ def answer(quiz_id: str, request: AnswerRequest):
         "answered": answered_count,
         "total": len(quiz["order"]),
         "earned": earned,
+        "challenge": challenge,
         "account": store.get_account(account_id),
         "encounters": encounters,
         "skills": store.get_skills(account_id),
@@ -301,7 +364,14 @@ def quiz_result(quiz_id: str):
             "explanation": question.explanation,
         })
     ok = sum(1 for item in items if item["correct"])
-    return {"answered": len(items), "total": len(quiz["order"]), "correct": ok, "items": items}
+    account = store.get_account(quiz["account_id"])
+    return {
+        "answered": len(items),
+        "total": len(quiz["order"]),
+        "correct": ok,
+        "items": items,
+        "challenge": _challenge_for(account, quiz["grade"]),
+    }
 
 
 # ---------------- 記録 ----------------

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>まなびサポート｜算数と国語の練習</title>
-  <link rel="stylesheet" href="/static/style.css?v=3d8">
+  <link rel="stylesheet" href="/static/style.css?v=chal1">
 </head>
 <body>
   <header class="topbar">
@@ -41,7 +41,15 @@
         <div id="account-form" class="account-form hidden">
           <input id="new-nickname" type="text" maxlength="12" placeholder="なまえ（12文字まで）">
           <input id="new-pin" type="password" inputmode="numeric" maxlength="4" placeholder="PIN（4けた）">
+          <input id="new-age" type="number" inputmode="numeric" min="4" max="18" placeholder="年れい（なくてもOK）">
           <button id="create-account" class="small-btn">つくる</button>
+        </div>
+        <div id="account-age-row" class="account-age-row hidden">
+          <label>年れい
+            <input id="account-age" type="number" inputmode="numeric" min="4" max="18" placeholder="8">
+          </label>
+          <button id="save-age" class="small-btn sub">年れいを ほぞん</button>
+          <span class="hint">年れいを 入れると チャレンジ倍率が つきます</span>
         </div>
         <p class="hint">PIN は アカウントを 切りかえるときに 使います。メールアドレスは 不要です。</p>
       </div>
@@ -49,6 +57,7 @@
       <div class="field">
         <h2>② 学年をえらぶ</h2>
         <div id="grades" class="chips"></div>
+        <p id="challenge-hint" class="hint challenge-hint"></p>
       </div>
 
       <div class="field">
@@ -107,6 +116,7 @@
       <h1 id="result-title"></h1>
       <p id="result-detail" class="result-detail"></p>
       <p id="earned-points" class="earned"></p>
+      <p id="result-challenge" class="challenge-result"></p>
       <div id="review" class="review"></div>
       <div class="actions">
         <button id="again" class="big-btn">もういちど</button>
@@ -378,6 +388,6 @@
   <script type="importmap">
     { "imports": { "three": "/static/vendor/three.module.js?v=3d8" } }
   </script>
-  <script type="module" src="/static/app.js?v=3d9"></script>
+  <script type="module" src="/static/app.js?v=chal1"></script>
 </body>
 </html>

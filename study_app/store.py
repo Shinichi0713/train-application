@@ -66,6 +66,7 @@ class ProgressStore:
                     total_points INTEGER NOT NULL DEFAULT 0,
                     streak INTEGER NOT NULL DEFAULT 0,
                     best_streak INTEGER NOT NULL DEFAULT 0,
+                    age INTEGER,
                     last_login TEXT,
                     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
                 )
@@ -205,6 +206,8 @@ class ProgressStore:
             if "wallet" not in account_columns:
                 conn.execute("ALTER TABLE accounts ADD COLUMN wallet INTEGER NOT NULL DEFAULT 0")
                 conn.execute("UPDATE accounts SET wallet = total_points")
+            if "age" not in account_columns:
+                conn.execute("ALTER TABLE accounts ADD COLUMN age INTEGER")
 
             animal_columns = [row[1] for row in conn.execute("PRAGMA table_info(farm_animals)")]
             if "nickname" not in animal_columns:
@@ -286,6 +289,7 @@ class ProgressStore:
             "level": level,
             "level_progress": points % 100,
             "level_title": level_title(level),
+            "age": row["age"] if "age" in row.keys() else None,
             "streak": row["streak"],
             "best_streak": row["best_streak"],
             "has_pin": bool(row["pin_hash"]),
@@ -304,7 +308,8 @@ class ProgressStore:
             row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
         return self._account_dict(row) if row else None
 
-    def create_account(self, nickname: str, pin: Optional[str] = None) -> Dict[str, Any]:
+    def create_account(self, nickname: str, pin: Optional[str] = None,
+                       age: Optional[int] = None) -> Dict[str, Any]:
         if pin:
             salt, digest = _hash_pin(pin)
         else:
@@ -312,10 +317,20 @@ class ProgressStore:
         with self.lock, self._connect() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.execute(
-                "INSERT INTO accounts (nickname, pin_salt, pin_hash, wallet) VALUES (?, ?, ?, 0)",
-                (nickname, salt, digest),
+                "INSERT INTO accounts (nickname, pin_salt, pin_hash, wallet, age) VALUES (?, ?, ?, 0, ?)",
+                (nickname, salt, digest, age),
             )
             account_id = cursor.lastrowid
+            row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
+        return self._account_dict(row)
+
+    def set_account_age(self, account_id: int, age: Optional[int]) -> Dict[str, Any]:
+        with self.lock, self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
+            if not row:
+                raise LookupError("アカウントが見つかりません")
+            conn.execute("UPDATE accounts SET age = ? WHERE id = ?", (age, account_id))
             row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
         return self._account_dict(row)
 
