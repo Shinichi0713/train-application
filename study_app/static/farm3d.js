@@ -21,7 +21,7 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   const CAM_BEHIND = CAM_HALF_DEPTH - CAM_LOOK_Y / Math.tan(CAM_ELEV) - CAM_LOOK_AHEAD;
   const CAM_MARGIN = 130;
   const CHAR_SCALE = 2.3;
-  const LAKE = { x: 1180, z: 830, rx: 78, rz: 56 };
+  const LAKE = { x: 1180, z: 830, rx: 155, rz: 90 };
   const FOLLOW_BOND_FALLBACK = 8;
   const ZONES = [
     { key: 'field', name: '🌾 畑エリア', x: 30, y: 90, w: 660, h: 310, color: 0xc4e79a, border: 0x8fbe6d },
@@ -172,7 +172,9 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
 
   const pathCurves = [
     [[360, 395], [360, 520], [360, 790], [360, 940]],
-    [[40, 435], [520, 420], [1040, 450], [1540, 435]],
+    // 川の手前で道をいったん区切り、あいだは木橋でつなぐ。
+    [[40, 435], [300, 428], [470, 424], [620, 430]],
+    [[808, 440], [1040, 450], [1280, 442], [1540, 435]],
     [[1000, 535], [1000, 650], [1000, 820], [1000, 930]],
     [[1470, 535], [1470, 650], [1470, 840], [1470, 930]],
     [[1470, 770], [1650, 770]],
@@ -205,16 +207,16 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     const t = makeTree(0.72); t.position.set(x, 0, y); scene.add(t);
   });
 
-  // 森の中の小さな湖。大きな湖とは別の、景色を楽しむための池。
-  const forestLake = put(scene, new THREE.CylinderGeometry(48, 48, 1.2, 28), mat(0x82c9de), 575, 1.2, 845, { cast: false, receive: true });
-  forestLake.scale.z = 0.62;
-  ring(scene, 51, 0x6fae65, 575, 1.9, 845, 2).scale.y = 0.62;
-  [[-30, -4], [18, 12]].forEach(([dx, dz], i) => {
-    const r = ring(scene, 5, 0xdff5ff, 575 + dx, 2.1, 845 + dz, 1.2);
+  // 森の中の湖。大きな湖とは別の、景色を楽しむための池。
+  const forestLake = put(scene, new THREE.CylinderGeometry(70, 70, 1.2, 32), mat(0x82c9de), 575, 1.2, 845, { cast: false, receive: true });
+  forestLake.scale.z = 0.64;
+  ring(scene, 74, 0x6fae65, 575, 1.9, 845, 2.4).scale.set(1, 0.64, 0.64);
+  [[-44, -7], [20, 17], [38, -12]].forEach(([dx, dz], i) => {
+    const r = ring(scene, 6, 0xdff5ff, 575 + dx, 2.1, 845 + dz, 1.2);
     r.userData.phase = i * 1.7;
     ripples.push(r);
   });
-  [[525, 810], [615, 875], [555, 900]].forEach(([x, z]) => {
+  [[508, 800], [625, 865], [552, 910], [640, 902]].forEach(([x, z]) => {
     rod(scene, 0.5, 8, 0x6f9a5c, x, 4, z);
     cone(scene, 0.65, 7, 0x8dbf6f, x + 3, 3.5, z + 2);
   });
@@ -268,9 +270,9 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   for (let i = 0; i < 900; i++) {
     const x = 24 + ((i * 233 + 47) % (WORLD.w - 48));
     const z = 24 + ((i * 181 + 83) % (WORLD.h - 48));
-    const inMainLake = ((x - LAKE.x) / (LAKE.rx + 8)) ** 2 + ((z - LAKE.z) / (LAKE.rz + 8)) ** 2 < 1;
-    const inForestLake = ((x - 575) / 52) ** 2 + ((z - 845) / 34) ** 2 < 1;
-    const inRiver = Math.abs(x - 706) < 38;
+    const inMainLake = ((x - LAKE.x) / (LAKE.rx + 10)) ** 2 + ((z - LAKE.z) / (LAKE.rz + 10)) ** 2 < 1;
+    const inForestLake = ((x - 575) / 80) ** 2 + ((z - 845) / 52) ** 2 < 1;
+    const inRiver = Math.abs(x - 712) < 56;
     if (inMainLake || inForestLake || inRiver) continue;
     grassPositions.push({ x, y: 1.6, z, r: (i % 7) * 0.5 });
     if (i % 3 === 0) flowerPositions.push({ x: x + 7, y: 2.2, z: z + 5, r: i, i });
@@ -298,7 +300,7 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   [775, 530].forEach((z) => box(scene, 470, 1.8, 1.8, 0xe0b77d, 1010, 9, z));
   [775, 1245].forEach((x) => box(scene, 1.8, 1.8, 430, 0xe0b77d, x, 9, 315));
 
-  // 湖と川（装飾。移動や当たり判定には影響しない）
+  // 湖と川（魚や波紋が動く水域。川は通行不可、湖はボートで渡れる）
   function waterRibbon(points, width, color, y, opacity = 1) {
     const left = [], right = [];
     points.forEach((p, i) => {
@@ -319,14 +321,22 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     return mesh;
   }
   const riverPoints = [
-    { x: 700, z: -40 }, { x: 688, z: 150 }, { x: 712, z: 330 }, { x: 690, z: 500 },
-    { x: 724, z: 680 }, { x: 706, z: 850 }, { x: 730, z: 1040 },
+    { x: 718, z: -40 }, { x: 704, z: 150 }, { x: 724, z: 330 }, { x: 708, z: 500 },
+    { x: 728, z: 680 }, { x: 712, z: 850 }, { x: 724, z: 1040 },
   ];
-  waterRibbon(riverPoints, 44, 0xd8c79b, 0.86);
-  waterRibbon(riverPoints, 28, 0x86cfe4, 0.98, 0.92);
-  // 川にかかる小さな木橋
-  box(scene, 118, 3.2, 30, 0xb58654, 706, 6.5, 560, { receive: true });
-  [-52, 52].forEach((dx) => box(scene, 3, 10, 34, 0x8a623c, 706 + dx, 3.5, 560));
+  waterRibbon(riverPoints, 82, 0xd8c79b, 0.86);
+  waterRibbon(riverPoints, 56, 0x86cfe4, 0.98, 0.92);
+  // 川にかかる、幅広の木橋。畑と牧場をつなぐ道のあいだを結び、橋の上だけ歩いて渡れる。
+  box(scene, 184, 1.8, 42, 0xb58654, 716, 3.96, 435, { receive: true });
+  [-19, 19].forEach((dz) => {
+    // 高欄（手すり）と、両端の太い親柱
+    box(scene, 184, 1.2, 1.8, 0x8a623c, 716, 6.0, 435 + dz);
+    [-88, 88].forEach((dx) => box(scene, 1.8, 4.6, 1.8, 0x7a5636, 716 + dx, 3.1, 435 + dz));
+  });
+  // 橋脚。水面から橋げたを支える。
+  [[-60, -14], [60, -14], [-60, 14], [60, 14]].forEach(([dx, dz]) => {
+    box(scene, 4, 3.6, 4, 0x7a5636, 716 + dx, 1.8, 435 + dz);
+  });
 
   const lakeX = LAKE.x, lakeZ = LAKE.z;
   const lakeZScale = LAKE.rz / LAKE.rx;
@@ -335,7 +345,7 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   const lakeWater = put(scene, new THREE.CylinderGeometry(LAKE.rx, LAKE.rx, 1.4, 36), mat(0x8ad2e6, { transparent: true, opacity: 0.9 }), lakeX, 1.6, lakeZ, { cast: false, receive: true });
   lakeWater.scale.z = lakeZScale;
   const shore = ring(scene, LAKE.rx + 3, 0x8fbf86, lakeX, 1.85, lakeZ, 2.4);
-  shore.scale.y = lakeZScale;
+  shore.scale.set(1, lakeZScale, lakeZScale);
   [[-32, -10], [14, 18], [34, -16]].forEach(([dx, dz], i) => {
     const pad = ring(scene, 6, 0x76b96f, lakeX + dx, 1.98, lakeZ + dz, 1.6);
     pad.userData.phase = i;
@@ -361,9 +371,82 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     r.userData.phase = i * 1.3;
     ripples.push(r);
   });
+  // 大きな湖の水面にも、ゆらゆら広がる波紋を増やす。
+  [0, 1, 2, 3, 4, 5].forEach((i) => {
+    const a = i * 1.08;
+    const r = ring(scene, 10 + (i % 3) * 4, 0xe2f7ff,
+      lakeX + Math.cos(a) * LAKE.rx * 0.55, 2.05, lakeZ + Math.sin(a) * LAKE.rz * 0.55, 0.55);
+    r.material.opacity = 0.38;
+    r.userData.phase = i * 1.4;
+    ripples.push(r);
+  });
+
+  // 魚。湖ではゆっくり周回し、川では流れに沿って泳ぐ。
+  function makeFish(color, size = 1) {
+    const g = new THREE.Group();
+    const body = ball(g, 1.8 * size, color, 0, 0, 0, { cast: false });
+    body.scale.set(2, 0.72, 0.72);
+    const tailGroup = new THREE.Group();
+    tailGroup.position.x = -2.7 * size;
+    const tail = cone(tailGroup, 1.25 * size, 2.6 * size, color, 0, 0, 0, { cast: false });
+    tail.rotation.z = -Math.PI / 2;
+    tail.scale.z = 0.45;
+    g.add(tailGroup);
+    const fin = cone(g, 0.7 * size, 1.5 * size, color, 0, 0.9 * size, 0, { cast: false });
+    fin.scale.z = 0.45;
+    ball(g, 0.22 * size, 0x24323a, 1.75 * size, 0.28 * size, 0.62 * size, { cast: false });
+    ball(g, 0.22 * size, 0x24323a, 1.75 * size, 0.28 * size, -0.62 * size, { cast: false });
+    g.userData.tail = tailGroup;
+    return g;
+  }
+
+  const lakeFish = [];
+  [
+    { speed: 0.16, phase: 0.1, depth: 0.62, size: 1.2, color: 0xf2a65a },
+    { speed: -0.13, phase: 1.2, depth: 0.44, size: 0.9, color: 0x6fb7d9 },
+    { speed: 0.2, phase: 2.2, depth: 0.74, size: 1.35, color: 0xefc75e },
+    { speed: -0.18, phase: 3.1, depth: 0.52, size: 1.05, color: 0xf08a7e },
+    { speed: 0.11, phase: 4.0, depth: 0.33, size: 0.8, color: 0x8ed0c0 },
+    { speed: -0.15, phase: 4.9, depth: 0.68, size: 1.15, color: 0xdfaa55 },
+    { speed: 0.14, phase: 5.7, depth: 0.25, size: 0.75, color: 0x9bb9f2 },
+    { speed: -0.2, phase: 0.7, depth: 0.8, size: 1.1, color: 0xf3b779 },
+  ].forEach((f) => {
+    const mesh = makeFish(f.color, f.size);
+    scene.add(mesh);
+    lakeFish.push({ ...f, mesh });
+  });
+
+  const riverCurve = new THREE.CatmullRomCurve3(riverPoints.map((p) => new THREE.Vector3(p.x, 2.4, p.z)));
+  const riverFish = [];
+  [
+    { t: 0.08, speed: 0.045, side: -13, size: 0.95, color: 0x6fb7d9 },
+    { t: 0.27, speed: -0.034, side: 14, size: 0.8, color: 0xefc75e },
+    { t: 0.46, speed: 0.055, side: -9, size: 1.1, color: 0xf08a7e },
+    { t: 0.64, speed: -0.031, side: 11, size: 0.9, color: 0x8ed0c0 },
+    { t: 0.83, speed: 0.048, side: -15, size: 0.85, color: 0xf2a65a },
+  ].forEach((f) => {
+    const mesh = makeFish(f.color, f.size);
+    scene.add(mesh);
+    riverFish.push({ ...f, mesh });
+  });
+
+  const forestFish = [];
+  [
+    { speed: 0.22, phase: 0.4, depth: 0.48, size: 0.8, color: 0xf2a65a },
+    { speed: -0.17, phase: 2.4, depth: 0.66, size: 1, color: 0x6fb7d9 },
+    { speed: 0.2, phase: 4.6, depth: 0.34, size: 0.7, color: 0xefc75e },
+  ].forEach((f) => {
+    const mesh = makeFish(f.color, f.size);
+    scene.add(mesh);
+    forestFish.push({ ...f, mesh });
+  });
 
   // 水域の判定。川は常に通行不可、湖はボートがあれば通行可能。
-  const LAKE_RX = LAKE.rx, LAKE_RZ = LAKE.rz, RIVER_HALF = 14, WATER_MARGIN = 8;
+  const LAKE_RX = LAKE.rx, LAKE_RZ = LAKE.rz, RIVER_HALF = 28, WATER_MARGIN = 8;
+  const BRIDGE = { x: 716, z: 435, halfW: 92, halfD: 21 };
+  function onBridge(pos) {
+    return Math.abs(pos.x - BRIDGE.x) <= BRIDGE.halfW && Math.abs(pos.y - BRIDGE.z) <= BRIDGE.halfD;
+  }
   function distToSegment(px, pz, a, b) {
     const dx = b.x - a.x, dz = b.z - a.z;
     const len2 = dx * dx + dz * dz || 1;
@@ -384,7 +467,11 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     const dz = (pos.y - lakeZ) / (LAKE_RZ + margin);
     return dx * dx + dz * dz <= 1;
   }
-  function isInRiver(pos, margin = 0) { return nearestRiver(pos.x, pos.y).dist <= RIVER_HALF + margin; }
+  function isInRiver(pos, margin = 0) {
+    // 橋の上は川の上でも歩いて渡れる。
+    if (onBridge(pos)) return false;
+    return nearestRiver(pos.x, pos.y).dist <= RIVER_HALF + margin;
+  }
   function waterBlocked(pos) {
     if (isInRiver(pos, WATER_MARGIN)) return true;
     if (isInLake(pos, WATER_MARGIN)) return !hasBoat;
@@ -393,6 +480,12 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   function pushOutOfWater(pos) {
     const p = { x: pos.x, y: pos.y };
     for (let i = 0; i < 3; i++) {
+      // 橋の南北のふちから川へ落ちそうになったら、橋の上へ押し戻す。
+      const nearBridge = Math.abs(p.x - BRIDGE.x) <= BRIDGE.halfW + 2;
+      const bridgeDz = p.y - BRIDGE.z;
+      if (nearBridge && Math.abs(bridgeDz) > BRIDGE.halfD && Math.abs(bridgeDz) <= BRIDGE.halfD + 12) {
+        p.y = BRIDGE.z + Math.sign(bridgeDz) * BRIDGE.halfD;
+      }
       if (isInLake(p, WATER_MARGIN)) {
         const rx = LAKE_RX + WATER_MARGIN, rz = LAKE_RZ + WATER_MARGIN;
         const dx = (p.x - lakeX) / rx, dz = (p.y - lakeZ) / rz;
@@ -402,7 +495,7 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
       }
       const river = nearestRiver(p.x, p.y);
       const min = RIVER_HALF + WATER_MARGIN;
-      if (river.dist < min) {
+      if (!onBridge(p) && river.dist < min) {
         const nx = river.dist > 0.001 ? (p.x - river.cx) / river.dist : 1;
         const nz = river.dist > 0.001 ? (p.y - river.cz) / river.dist : 0;
         p.x = river.cx + nx * min * 1.02;
@@ -414,7 +507,7 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   function noticeWater(pos, lake) {
     if (nowMs - waterNoticeAt < 3000) return;
     waterNoticeAt = nowMs;
-    say(pos.x, pos.y - 30, lake && !hasBoat ? '湖には ボートが 必要だよ' : '川は 歩いては 渡れないよ', 'pink');
+    say(pos.x, pos.y - 30, lake && !hasBoat ? '湖には ボートが 必要だよ' : '川は 橋の 上を わたってね', 'pink');
   }
   // 釣りができる場所を、ボートの有無も含めて判定する
   function fishingSpotAt(pos, riding = false) {
@@ -1244,8 +1337,8 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     });
     const fishProfile = data.fishing_profile || {};
     [
-      { key: 'river', x: 660, y: 560, name: '🌊 川の釣り場', info: '川のほとりで 竿を出せます。歩いて川は渡れません。' },
-      { key: 'lake', x: 1180, y: 776, name: '💧 湖の釣り場', info: '湖のほとり、またはボートの上から つれます。' },
+      { key: 'river', x: 660, y: 560, name: '🌊 川の釣り場', info: '広くなった川のほとりで 竿を出せます。歩いて川は渡れません。' },
+      { key: 'lake', x: 1180, y: 728, name: '💧 湖の釣り場', info: '大きな湖のほとり、またはボートの上から つれます。' },
     ].forEach((spot) => {
       const status = (data.fishing || []).find((f) => f.key === spot.key);
       const ready = !status || status.ready;
@@ -1494,12 +1587,13 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
       ctx.fillStyle = `#${z.color.toString(16).padStart(6, '0')}`;
       ctx.fillRect(z.x * sx, z.y * sy, z.w * sx, z.h * sy);
     });
-    ctx.strokeStyle = '#86cfe4'; ctx.lineWidth = 5;
+    ctx.strokeStyle = '#86cfe4'; ctx.lineWidth = 7;
     ctx.beginPath();
     riverPoints.forEach((p, i) => { if (i) ctx.lineTo(p.x * sx, p.z * sy); else ctx.moveTo(p.x * sx, p.z * sy); });
     ctx.stroke();
     ctx.fillStyle = '#8ad2e6';
     ctx.beginPath(); ctx.ellipse(lakeX * sx, lakeZ * sy, LAKE_RX * sx, LAKE_RZ * sy, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(575 * sx, 845 * sy, 70 * sx, 45 * sy, 0, 0, Math.PI * 2); ctx.fill();
     const halfW = VIEW_H * aspect / 2;
     ctx.strokeStyle = '#e67e22'; ctx.lineWidth = 2;
     ctx.strokeRect((camCenter.x - halfW) * sx, (camCenter.z - CAM_AHEAD) * sy, halfW * 2 * sx, (CAM_AHEAD + CAM_BEHIND) * sy);
@@ -1548,7 +1642,7 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     playerGroup.position.set(player.x, bob + jump + (riding ? 3.2 : 0), player.y);
     playerGroup.rotation.y = player.facing === 'left' ? -Math.PI / 2 : player.facing === 'right' ? Math.PI / 2 : player.facing === 'up' ? Math.PI : 0;
     boatGroup.visible = riding;
-    const nearRiver = nearestRiver(player.x, player.y).dist <= RIVER_HALF + WATER_MARGIN + 4;
+    const nearRiver = !onBridge(player) && nearestRiver(player.x, player.y).dist <= RIVER_HALF + WATER_MARGIN + 4;
     canvas.dataset.waterState = riding ? 'lake' : nearRiver ? 'river-shore' : 'land';
     currentFishingSpot = fishingSpotAt(player, riding);
     canvas.dataset.fishingSpot = currentFishingSpot;
@@ -1659,6 +1753,39 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
       const p = streamCurve.getPoint(d.userData.t);
       d.position.set(p.x, 2.4 + Math.sin(nowMs / 320 + d.userData.t * 12) * 0.25, p.z);
       d.material.opacity = 0.45 + 0.4 * Math.sin(d.userData.t * Math.PI);
+    });
+    lakeFish.forEach((f) => {
+      const a = nowMs / 1000 * f.speed + f.phase;
+      const x = lakeX + Math.cos(a) * LAKE_RX * f.depth;
+      const z = lakeZ + Math.sin(a) * LAKE_RZ * f.depth;
+      const dx = -Math.sin(a) * LAKE_RX;
+      const dz = Math.cos(a) * LAKE_RZ;
+      f.mesh.position.set(x, 2.1 + Math.sin(nowMs / 420 + f.phase * 3) * 0.14, z);
+      f.mesh.rotation.y = Math.atan2(-dz, dx);
+      f.mesh.userData.tail.rotation.y = Math.sin(nowMs / 180 + f.phase * 4) * 0.55;
+    });
+    riverFish.forEach((f) => {
+      f.t = (f.t + f.speed * dt + 1) % 1;
+      const p = riverCurve.getPoint(f.t);
+      const tangent = riverCurve.getTangent(f.t).normalize();
+      const dir = f.speed >= 0 ? 1 : -1;
+      f.mesh.position.set(
+        p.x - tangent.z * f.side,
+        1.1 + Math.sin(nowMs / 380 + f.t * 16) * 0.1,
+        p.z + tangent.x * f.side,
+      );
+      f.mesh.rotation.y = Math.atan2(-tangent.z * dir, tangent.x * dir);
+      f.mesh.userData.tail.rotation.y = Math.sin(nowMs / 160 + f.t * 22) * 0.6;
+    });
+    forestFish.forEach((f) => {
+      const a = nowMs / 1000 * f.speed + f.phase;
+      const x = 575 + Math.cos(a) * 70 * f.depth;
+      const z = 845 + Math.sin(a) * 45 * f.depth;
+      const dx = -Math.sin(a) * 70;
+      const dz = Math.cos(a) * 45;
+      f.mesh.position.set(x, 1.65 + Math.sin(nowMs / 400 + f.phase * 2) * 0.1, z);
+      f.mesh.rotation.y = Math.atan2(-dz, dx);
+      f.mesh.userData.tail.rotation.y = Math.sin(nowMs / 190 + f.phase * 3) * 0.5;
     });
     cottages.forEach((c, i) => {
       (c.userData.smoke || []).forEach((p, j) => {

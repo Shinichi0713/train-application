@@ -1,4 +1,4 @@
-import { createFarmGame } from './farm3d.js?v=3d8';
+import { createFarmGame } from './farm3d.js?v=3d9';
 import { createRoomScene } from './room3d.js?v=3d8';
 
 (() => {
