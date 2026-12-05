@@ -87,6 +87,15 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(progress["account"]["best_streak"], 5)
         self.assertIn("正解", [item["reason"] for item in progress["point_breakdown"]])
 
+    def test_account_age(self):
+        account = self.store.create_account("ねんれい", "1234", age=8)
+        self.assertEqual(account["age"], 8)
+        updated = self.store.set_account_age(account["id"], 11)
+        self.assertEqual(updated["age"], 11)
+        self.assertEqual(self.store.get_account(account["id"])["age"], 11)
+        cleared = self.store.set_account_age(account["id"], None)
+        self.assertIsNone(cleared["age"])
+
     def test_migration_from_old_schema(self):
         import sqlite3
         path = os.path.join(self.tmp.name, "old.sqlite3")
@@ -957,6 +966,57 @@ class ApiTests(unittest.TestCase):
 
         duplicate = self.main.answer(created["quiz_id"], AnswerRequest(question_id=first["id"], answer="0"))
         self.assertEqual(duplicate["earned"], 0)
+
+    def test_challenge_multiplier_by_age(self):
+        from study_app.models import AnswerRequest, QuizRequest
+
+        def first_correct_earned(age, grade):
+            account = self.main.store.create_account(f"チャレンジ{age}-{grade}", "1234", age=age)
+            created = self.main.create_quiz(QuizRequest(
+                grade=grade, subject="math", topics=[], count=3, account_id=account["id"]
+            ))
+            first = created["questions"][0]
+            correct_answer = self.main._get_quiz(created["quiz_id"])["questions"][first["id"]].answer
+            result = self.main.answer(
+                created["quiz_id"], AnswerRequest(question_id=first["id"], answer=correct_answer)
+            )
+            return created["challenge"], result
+
+        # 8さい = 想定 小2。小5は 3学年上なので +50%
+        high, high_result = first_correct_earned(8, 5)
+        self.assertEqual(high["expected_grade"], 2)
+        self.assertEqual(high["multiplier"], 1.5)
+        self.assertEqual(high["percent"], 50)
+        self.assertEqual(high_result["earned"], 15)
+        self.assertEqual(high_result["challenge"]["multiplier"], 1.5)
+
+        # 12さい = 想定 小6。小1は 5学年下なので -40%
+        low, low_result = first_correct_earned(12, 1)
+        self.assertEqual(low["expected_grade"], 6)
+        self.assertEqual(low["multiplier"], 0.6)
+        self.assertEqual(low["percent"], -40)
+        self.assertEqual(low_result["earned"], 6)
+
+        # 同じ学年なら 通常どおり
+        same, same_result = first_correct_earned(9, 3)
+        self.assertEqual(same["multiplier"], 1.0)
+        self.assertEqual(same_result["earned"], 10)
+
+        # 年れい未設定は 通常どおり
+        no_age = self._new_account("ねんれいなし")
+        created = self.main.create_quiz(QuizRequest(
+            grade=6, subject="math", topics=[], count=3, account_id=no_age["id"]
+        ))
+        self.assertFalse(created["challenge"]["active"])
+        self.assertEqual(created["challenge"]["multiplier"], 1.0)
+
+    def test_set_account_age_endpoint(self):
+        from study_app.models import AccountAgeRequest
+        account = self._new_account("あとから年れい")
+        updated = self.main.set_account_age(account["id"], AccountAgeRequest(age=10))
+        self.assertEqual(updated["age"], 10)
+        cleared = self.main.set_account_age(account["id"], AccountAgeRequest(age=None))
+        self.assertIsNone(cleared["age"])
 
     def test_quiz_answer_grows_subject_skill(self):
         from study_app.models import AnswerRequest, QuizRequest

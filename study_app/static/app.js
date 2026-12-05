@@ -18,6 +18,7 @@ import { createRoomScene } from './room3d.js?v=3d8';
     index: 0,
     correct: 0,
     earnedTotal: 0,
+    challenge: null,
     locked: false,
     view: 'drill',
     farm: null,
@@ -56,6 +57,61 @@ import { createRoomScene } from './room3d.js?v=3d8';
     return button;
   }
 
+  // ---------------- チャレンジ（学年と年齢の差でポイント増減） ----------------
+  function expectedGrade(age) {
+    return Math.max(1, Math.min(6, Number(age) - 6));
+  }
+
+  function challengeMeta(grade, account) {
+    const age = account && account.age ? Number(account.age) : null;
+    if (!age) {
+      return {
+        active: false, age: null, expected_grade: null, selected_grade: grade,
+        difference: 0, multiplier: 1, percent: 0, label: 'ふつう',
+      };
+    }
+    const expected = expectedGrade(age);
+    const difference = grade - expected;
+    let multiplier, label;
+    if (difference >= 2) { multiplier = 1.5; label = 'すごいチャレンジ'; }
+    else if (difference === 1) { multiplier = 1.3; label = 'チャレンジ'; }
+    else if (difference === 0) { multiplier = 1.0; label = 'ふつう'; }
+    else if (difference === -1) { multiplier = 0.8; label = 'やさしめ'; }
+    else { multiplier = 0.6; label = 'ゆっくり'; }
+    return {
+      active: true, age, expected_grade: expected, selected_grade: grade,
+      difference, multiplier, percent: Math.round((multiplier - 1) * 100), label,
+    };
+  }
+
+  function challengeSummary(meta) {
+    if (!meta || !meta.active) return '';
+    const sign = meta.percent > 0 ? '+' : '';
+    return `${meta.label} ×${meta.multiplier}（${sign}${meta.percent}%）`;
+  }
+
+  function updateChallengeHint() {
+    const hint = $('challenge-hint');
+    if (!hint) return;
+    const meta = challengeMeta(state.grade, state.account);
+    hint.className = 'hint challenge-hint';
+    if (!meta.active) {
+      hint.textContent = '年れいを 登録すると、学年に あわせて チャレンジ（ポイント増減）が つきます。';
+      return;
+    }
+    const sign = meta.percent > 0 ? '+' : '';
+    hint.textContent = `年れい${meta.age}さい → 想定 小${meta.expected_grade}。小${meta.selected_grade}は ${meta.label}（ポイント ×${meta.multiplier}／${sign}${meta.percent}%）`;
+    if (meta.percent > 0) hint.classList.add('up');
+    else if (meta.percent < 0) hint.classList.add('down');
+  }
+
+  function updateAccountAge(account) {
+    const row = $('account-age-row');
+    if (!row) return;
+    row.classList.toggle('hidden', !account);
+    if (account) $('account-age').value = account.age || '';
+  }
+
   function updateBadge(account) {
     if (!account) {
       $('account-badge').textContent = 'アカウントを えらんでね';
@@ -70,6 +126,8 @@ import { createRoomScene } from './room3d.js?v=3d8';
     const index = state.accounts.findIndex((item) => item.id === updated.id);
     if (index >= 0) state.accounts[index] = updated;
     updateBadge(updated);
+    updateAccountAge(updated);
+    updateChallengeHint();
   }
 
   function renderAccounts() {
@@ -155,6 +213,7 @@ import { createRoomScene } from './room3d.js?v=3d8';
       });
     }
     diff.value = state.difficulty;
+    updateChallengeHint();
   }
 
   async function api(path, options) {
@@ -190,6 +249,7 @@ import { createRoomScene } from './room3d.js?v=3d8';
       state.index = 0;
       state.correct = 0;
       state.earnedTotal = 0;
+      state.challenge = data.challenge || null;
       show('quiz');
       renderQuestion();
     } catch (error) {
@@ -256,9 +316,14 @@ import { createRoomScene } from './room3d.js?v=3d8';
       headline.textContent = result.correct ? 'せいかい！ 🎉' : 'おしい！ こたえは 「' + result.correct_answer + '」';
       const note = document.createElement('span');
       note.className = 'note';
+      const summary = challengeSummary(result.challenge);
       note.textContent = `${result.explanation}　／　+${result.earned} pt（合計 ${result.account.total_points} pt）`;
       feedback.appendChild(headline);
       feedback.appendChild(note);
+      if (summary) {
+        const challengeLine = el('div', 'challenge-line' + (result.challenge.percent > 0 ? ' up' : result.challenge.percent < 0 ? ' down' : ''), summary);
+        feedback.appendChild(challengeLine);
+      }
       if (result.skill_gain) {
         const gain = result.skill_gain;
         const skillBox = el('div', 'skill-note');
@@ -297,6 +362,16 @@ import { createRoomScene } from './room3d.js?v=3d8';
       $('result-title').textContent = stars === 3 ? 'よくできました！' : stars >= 1 ? 'いいがんばり！' : 'つぎは がんばろう！';
       $('result-detail').textContent = `${result.correct} / ${result.total} 問 せいかい（${rate}%）`;
       $('earned-points').textContent = `このクイズで +${state.earnedTotal} pt げっと！ 合計 ${state.account.total_points} pt`;
+      const challenge = result.challenge || state.challenge;
+      const resultChallenge = $('result-challenge');
+      if (challenge && challenge.active) {
+        const sign = challenge.percent > 0 ? '+' : '';
+        resultChallenge.textContent = `チャレンジ：年れい${challenge.age}さい → 想定 小${challenge.expected_grade}／小${challenge.selected_grade}は ${challenge.label}（ポイント ×${challenge.multiplier}／${sign}${challenge.percent}%）`;
+        resultChallenge.className = 'challenge-result' + (challenge.percent > 0 ? ' up' : challenge.percent < 0 ? ' down' : '');
+      } else {
+        resultChallenge.textContent = '年れいを 登録すると、チャレンジ倍率で ポイントが ふえます。';
+        resultChallenge.className = 'challenge-result';
+      }
 
       const review = $('review');
       review.innerHTML = '';
@@ -463,20 +538,48 @@ import { createRoomScene } from './room3d.js?v=3d8';
   async function createAccount() {
     const nickname = $('new-nickname').value.trim();
     const pin = $('new-pin').value.trim();
+    const ageRaw = $('new-age').value.trim();
+    const age = ageRaw === '' ? null : Number(ageRaw);
     if (!nickname || !/^\d{4}$/.test(pin)) {
       alert('なまえと PIN（4けた）を 入れてね');
+      return;
+    }
+    if (age !== null && (!Number.isInteger(age) || age < 4 || age > 18)) {
+      alert('年れいは 4〜18さいで 入れてね');
       return;
     }
     try {
       const created = await api('/api/accounts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ nickname, pin }),
+        body: JSON.stringify({ nickname, pin, age }),
       });
       $('account-form').classList.add('hidden');
       $('new-nickname').value = '';
       $('new-pin').value = '';
+      $('new-age').value = '';
+      state.accounts = await api('/api/accounts');
       await selectAccount(created.id, { trusted: true });
+    } catch (error) {
+      alert(error.message);
+    }
+  }
+
+  async function saveAge() {
+    if (!state.account) return;
+    const raw = $('account-age').value.trim();
+    const age = raw === '' ? null : Number(raw);
+    if (age !== null && (!Number.isInteger(age) || age < 4 || age > 18)) {
+      alert('年れいは 4〜18さいで 入れてね');
+      return;
+    }
+    try {
+      const updated = await api(`/api/accounts/${state.account.id}/age`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ age }),
+      });
+      syncAccount(updated);
     } catch (error) {
       alert(error.message);
     }
@@ -1616,6 +1719,7 @@ import { createRoomScene } from './room3d.js?v=3d8';
   });
   $('create-account').addEventListener('click', createAccount);
   $('account-delete').addEventListener('click', deleteAccount);
+  $('save-age').addEventListener('click', saveAge);
 
   $('adaptive').addEventListener('change', (e) => { state.adaptive = e.target.checked; });
   $('refresh-analysis').addEventListener('click', () => loadAnalysis());

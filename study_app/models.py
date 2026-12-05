@@ -9,6 +9,11 @@ from pydantic import BaseModel, Field
 class AccountCreate(BaseModel):
     nickname: str = Field(min_length=1, max_length=12)
     pin: str = Field(min_length=4, max_length=4, pattern=r"^\d{4}$")
+    age: Optional[int] = Field(default=None, ge=4, le=18)
+
+
+class AccountAgeRequest(BaseModel):
+    age: Optional[int] = Field(default=None, ge=4, le=18)
 
 
 class LoginRequest(BaseModel):
