@@ -79,6 +79,12 @@ class FarmGatherRequest(BaseModel):
     spot: str
 
 
+class FarmFishRequest(BaseModel):
+    account_id: int
+    spot: str
+    on_boat: bool = False
+
+
 class MissionClaimRequest(BaseModel):
     account_id: int
     mission_key: str
@@ -92,6 +98,38 @@ class FarmHireWorkerRequest(BaseModel):
 class FarmCollectWorkerRequest(BaseModel):
     account_id: int
     worker_key: str
+
+
+class FarmCookRequest(BaseModel):
+    account_id: int
+    dish: str
+    amount: int = Field(default=1, ge=1, le=99)
+
+
+class FarmGiftRequest(BaseModel):
+    account_id: int
+    worker_key: str
+    resource: str
+    amount: int = Field(default=1, ge=1, le=99)
+
+
+class FarmGiftAnimalRequest(BaseModel):
+    account_id: int
+    animal_id: int
+    resource: str
+    amount: int = Field(default=1, ge=1, le=99)
+
+
+class FarmGiftVisitorRequest(BaseModel):
+    account_id: int
+    visitor_id: int
+    resource: str
+    amount: int = Field(default=1, ge=1, le=99)
+
+
+class FarmInviteVisitorRequest(BaseModel):
+    account_id: int
+    visitor_id: int
 
 
 class FarmConvertFeedRequest(BaseModel):

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>まなびサポート｜算数と国語の練習</title>
-  <link rel="stylesheet" href="/static/style.css?v=3d4">
+  <link rel="stylesheet" href="/static/style.css?v=3d8">
 </head>
 <body>
   <header class="topbar">
@@ -147,7 +147,7 @@
           <div class="game-brand">
             <span class="game-brand-icon">🏡</span>
             <div>
-              <div class="game-brand-title">まなび牧場 <span class="build-badge">3D 版 v3d4</span></div>
+              <div class="game-brand-title">まなび牧場 <span class="build-badge">3D 版 v3d8</span></div>
               <div id="game-area-name" class="game-area-name">🌾 畑エリア</div>
             </div>
           </div>
@@ -158,8 +158,10 @@
             <div id="hud-exp" class="hud-chip">✦ 0/100</div>
             <div id="hud-math-skill" class="hud-chip">📐 Lv.1</div>
             <div id="hud-japanese-skill" class="hud-chip">📖 Lv.1</div>
+            <div id="hud-weather" class="hud-chip weather-chip">☀️ はれ</div>
           </div>
           <div class="game-top-actions">
+            <button id="game-fish" class="game-icon-btn" title="川や湖のほとりで釣りをする（水辺で 🎣 を押す）">🎣</button>
             <button id="go-study-room" class="game-icon-btn" title="学習部屋へ行って勉強する">📚</button>
             <button id="farm-refresh" class="game-icon-btn" title="更新">🔄</button>
           </div>
@@ -184,7 +186,7 @@
             </div>
             <div id="farm-action-panel" class="farm-action-panel hidden"></div>
             <div id="game-toast" class="game-toast hidden"></div>
-            <div class="game-controls">🖱️ クリック／ドラッグ ・ ⌨️ 矢印／WASD で移動</div>
+            <div class="game-controls">🖱️ クリック／ドラッグ ・ ⌨️ 矢印／WASD で移動 ・ 🎣 水辺で釣り</div>
           </div>
         </div>
         <div class="game-footer">
@@ -199,6 +201,10 @@
           <span class="hint">下のパネルでは 細かい育成操作ができます</span>
         </div>
         <p class="hint">お金は 学習部屋で ためた ポイント。食料や 資材は 農場の中で ためます。</p>
+
+        <h2>☀️ きょうのおてんき</h2>
+        <p class="hint">日付とアカウントで決まります。雨は作物が早く育ち、雨・雪はひょう客とのきずながふえやすくなります。</p>
+        <div id="farm-weather" class="farm-cards"></div>
 
         <div id="farm-status" class="farm-status"></div>
         <div class="farm-exp"><div id="farm-exp-bar"></div></div>
@@ -241,6 +247,24 @@
           <span id="eat-info" class="hint"></span>
         </div>
 
+        <h2>🍳 料理（食材を 組み合わせて つくる）</h2>
+        <p class="hint">料理を 食べると 空腹度だけでなく、農場EXP・算数／国語XP・住人との きずなが 上がる ものも あります。</p>
+        <div class="feed-convert">
+          <label>つくる数
+            <select id="dish-amount">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="5">5</option>
+            </select>
+          </label>
+          <span class="hint">材料が 足りない 料理は 作れません</span>
+        </div>
+        <div id="farm-dishes" class="farm-cards"></div>
+
+        <h2>🎣 釣り（川・湖）</h2>
+        <p class="hint">川や湖の ほとり（湖はボートの上でも OK）で 釣れます。さかなは 食べたり、飼料の 材料にしたり、どうぶつに あげたり できます。腕前は 算数・国語スキルで 決まります。</p>
+        <div id="farm-fishing" class="farm-cards"></div>
+
         <h2>畑（農業で 野菜・くだものを ためる）</h2>
         <p class="hint">たねを えらんでから、空き畑を クリックすると 植えられます。収穫した食材は 飼料にも できます。</p>
         <div id="seed-picker" class="seed-picker"></div>
@@ -250,12 +274,46 @@
         <h2>どうぶつ（酪農で たまご・ミルクなどを ためる）</h2>
         <div id="farm-animals" class="farm-cards"></div>
 
+        <h2>💛 ひょう客（どうぶつひろばに 遊びに 来る どうぶつ）</h2>
+        <p class="hint">1日に1頭、広場に遊びに来ます。食材や料理をあげると なかよし度が少しずつ上がり、10になると牧場の仲間に招待できます。</p>
+        <div class="feed-convert gift-bar">
+          <label>どうぶつ・ひょう客へのおくりもの
+            <select id="creature-gift-source"></select>
+          </label>
+          <label>数
+            <select id="creature-gift-amount">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="5">5</option>
+            </select>
+          </label>
+          <span id="creature-gift-info" class="hint"></span>
+        </div>
+        <div id="farm-visitors" class="farm-cards"></div>
+
         <h2>採集（木材・石炭・鉄などの 資材を ためる）</h2>
         <p class="hint">近くの もり や こうみゃくで 資材を 集めましょう。</p>
         <div id="farm-gathers" class="farm-cards"></div>
 
         <h2>働き手（学習で出会って 雇おう）</h2>
-        <p class="hint">ドリルで 条件を みたしたり ランダムで 出会った人を、ポイントや資源で 雇って 牧場を 手伝ってもらえます。</p>
+        <p class="hint">ドリルで 条件を みたしたり ランダムで 出会った人を、ポイントや資源で 雇って 牧場を 手伝ってもらえます。食材や料理を おくると きずなが ふかまり、仕事の 成果が 上がります。</p>
+        <div class="feed-convert gift-bar">
+          <label>おくりもの
+            <select id="gift-source"></select>
+          </label>
+          <label>相手
+            <select id="gift-worker"></select>
+          </label>
+          <label>数
+            <select id="gift-amount">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="5">5</option>
+            </select>
+          </label>
+          <button id="gift-send-btn" class="small-btn sub">おくる</button>
+          <span id="gift-info" class="hint"></span>
+        </div>
         <div id="farm-workers" class="farm-cards"></div>
 
         <h2>🔧 道具工房（資材を ためて 道具を開発）</h2>
@@ -318,8 +376,8 @@
   </footer>
 
   <script type="importmap">
-    { "imports": { "three": "/static/vendor/three.module.js?v=3d4" } }
+    { "imports": { "three": "/static/vendor/three.module.js?v=3d8" } }
   </script>
-  <script type="module" src="/static/app.js?v=3d4"></script>
+  <script type="module" src="/static/app.js?v=3d8"></script>
 </body>
 </html>

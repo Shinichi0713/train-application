@@ -86,6 +86,7 @@ class ProgressStore:
                     unlocked_plots INTEGER NOT NULL DEFAULT 9,
                     hunger INTEGER NOT NULL DEFAULT 0,
                     hunger_updated_at TEXT,
+                    visitor_checked_on TEXT,
                     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
                 )
             """)
@@ -136,6 +137,14 @@ class ProgressStore:
                 )
             """)
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS farm_fishing (
+                    account_id INTEGER NOT NULL,
+                    spot TEXT NOT NULL,
+                    ready_at TEXT NOT NULL,
+                    PRIMARY KEY (account_id, spot)
+                )
+            """)
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS mission_claims (
                     account_id INTEGER NOT NULL,
                     mission_date TEXT NOT NULL,
@@ -152,6 +161,7 @@ class ProgressStore:
                     met_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
                     hired_at TEXT,
                     ready_at TEXT,
+                    bond INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (account_id, worker_key)
                 )
             """)
@@ -172,6 +182,20 @@ class ProgressStore:
                     PRIMARY KEY (account_id, subject)
                 )
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS farm_visitors (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id INTEGER NOT NULL,
+                    animal TEXT NOT NULL,
+                    nickname TEXT NOT NULL,
+                    personality TEXT NOT NULL,
+                    favorite TEXT,
+                    greeting TEXT,
+                    bond INTEGER NOT NULL DEFAULT 0,
+                    appeared_on TEXT NOT NULL,
+                    last_gift_at TEXT
+                )
+            """)
 
             # 既存DBからの移行
             columns = [row[1] for row in conn.execute("PRAGMA table_info(answers)")]
@@ -190,11 +214,32 @@ class ProgressStore:
                 conn.execute("ALTER TABLE farm_animals ADD COLUMN last_event TEXT")
             if "fullness" not in animal_columns:
                 conn.execute("ALTER TABLE farm_animals ADD COLUMN fullness INTEGER NOT NULL DEFAULT 0")
+            animal_columns = [row[1] for row in conn.execute("PRAGMA table_info(farm_animals)")]
+            if "bond_gift_date" not in animal_columns:
+                conn.execute("ALTER TABLE farm_animals ADD COLUMN bond_gift_date TEXT")
+            if "bond_gift_gain" not in animal_columns:
+                conn.execute("ALTER TABLE farm_animals ADD COLUMN bond_gift_gain INTEGER NOT NULL DEFAULT 0")
+
+            visitor_columns = [row[1] for row in conn.execute("PRAGMA table_info(farm_visitors)")]
+            if "bond_gift_date" not in visitor_columns:
+                conn.execute("ALTER TABLE farm_visitors ADD COLUMN bond_gift_date TEXT")
+            if "bond_gift_gain" not in visitor_columns:
+                conn.execute("ALTER TABLE farm_visitors ADD COLUMN bond_gift_gain INTEGER NOT NULL DEFAULT 0")
+
+            worker_columns = [row[1] for row in conn.execute("PRAGMA table_info(farm_workers)")]
+            if "bond" not in worker_columns:
+                conn.execute("ALTER TABLE farm_workers ADD COLUMN bond INTEGER NOT NULL DEFAULT 0")
 
             farm_state_columns = [row[1] for row in conn.execute("PRAGMA table_info(farm_state)")]
             if "hunger" not in farm_state_columns:
                 conn.execute("ALTER TABLE farm_state ADD COLUMN hunger INTEGER NOT NULL DEFAULT 0")
                 conn.execute("ALTER TABLE farm_state ADD COLUMN hunger_updated_at TEXT")
+            if "visitor_checked_on" not in farm_state_columns:
+                conn.execute("ALTER TABLE farm_state ADD COLUMN visitor_checked_on TEXT")
+            if "weather_key" not in farm_state_columns:
+                conn.execute("ALTER TABLE farm_state ADD COLUMN weather_key TEXT")
+            if "weather_date" not in farm_state_columns:
+                conn.execute("ALTER TABLE farm_state ADD COLUMN weather_date TEXT")
 
             # 旧食料(food)を野菜(vegetable)へ移行
             conn.execute(
@@ -318,9 +363,11 @@ class ProgressStore:
             conn.execute("DELETE FROM point_events WHERE account_id = ?", (account_id,))
             conn.execute("DELETE FROM farm_plots WHERE account_id = ?", (account_id,))
             conn.execute("DELETE FROM farm_animals WHERE account_id = ?", (account_id,))
+            conn.execute("DELETE FROM farm_visitors WHERE account_id = ?", (account_id,))
             conn.execute("DELETE FROM farm_buildings WHERE account_id = ?", (account_id,))
             conn.execute("DELETE FROM farm_inventory WHERE account_id = ?", (account_id,))
             conn.execute("DELETE FROM farm_gathers WHERE account_id = ?", (account_id,))
+            conn.execute("DELETE FROM farm_fishing WHERE account_id = ?", (account_id,))
             conn.execute("DELETE FROM mission_claims WHERE account_id = ?", (account_id,))
             conn.execute("DELETE FROM farm_workers WHERE account_id = ?", (account_id,))
             conn.execute("DELETE FROM farm_tools WHERE account_id = ?", (account_id,))
@@ -679,6 +726,28 @@ class ProgressStore:
             }
         return skills
 
+    def _grant_skill_xp(self, conn, account_id: int, skill_key: str, amount: int) -> Optional[Dict[str, Any]]:
+        """ロック取得済みの conn にスキル XP を加算する（料理の効果用）。"""
+        if skill_key not in farm_catalog.SKILLS or amount <= 0:
+            return None
+        xps = self._skill_xp(conn, account_id)
+        before_xp = xps.get(skill_key, 0)
+        before_level = farm_catalog.skill_level(before_xp)
+        after_xp = before_xp + amount
+        conn.execute(
+            "UPDATE farm_skills SET xp = ?, updated_at = datetime('now','localtime') "
+            "WHERE account_id = ? AND subject = ?",
+            (after_xp, account_id, skill_key),
+        )
+        after_level = farm_catalog.skill_level(after_xp)
+        meta = farm_catalog.SKILLS[skill_key]
+        return {
+            "subject": skill_key, "name": meta["name"], "emoji": meta["emoji"],
+            "gained": amount, "before_level": before_level, "after_level": after_level,
+            "leveled_up": after_level > before_level,
+            "title": farm_catalog.skill_title(skill_key, after_level),
+        }
+
     def get_skills(self, account_id: int) -> Dict[str, Any]:
         with self.lock, self._connect() as conn:
             return self._skill_info(conn, account_id)
@@ -710,10 +779,102 @@ class ProgressStore:
             "title": farm_catalog.skill_title(skill_key, after_level),
         }
 
+    def _weather(self, account_id: int, conn=None) -> Dict[str, Any]:
+        """その日の天気を返す。日付が変わったときにランダムで選び直し、その日は保存する。"""
+        today = farm_catalog.today_str()
+        if conn is None:
+            with self._connect() as own:
+                own.row_factory = sqlite3.Row
+                return self._weather(account_id, own)
+        self._ensure_farm_state(conn, account_id)
+        row = conn.execute(
+            "SELECT weather_key, weather_date FROM farm_state WHERE account_id = ?", (account_id,)
+        ).fetchone()
+        key = row["weather_key"] if row and row["weather_key"] in farm_catalog.WEATHERS else None
+        if not key or (row["weather_date"] or "") != today:
+            key = farm_catalog.roll_weather()
+            conn.execute(
+                "UPDATE farm_state SET weather_key = ?, weather_date = ? WHERE account_id = ?",
+                (key, today, account_id),
+            )
+        info = dict(farm_catalog.WEATHERS[key])
+        info["date"] = today
+        return info
+
+    def _grow_seconds(self, crop: Dict[str, Any], weather: Dict[str, Any]) -> int:
+        """天候を反映した作物の育成時間（雨は早く、雪はゆっくり）。"""
+        factor = float(weather.get("grow_factor", 1) or 1)
+        return max(1, round(int(crop.get("grow", 1)) * factor))
+
+    def _ensure_visitor(self, conn, account_id: int, weather: Dict[str, Any]) -> None:
+        """牧場には 同時に 1頭だけ ひょう客が いる。招待されるまで 帰らない。"""
+        today = weather["date"]
+        exists = conn.execute(
+            "SELECT id FROM farm_visitors WHERE account_id = ? ORDER BY id DESC LIMIT 1", (account_id,)
+        ).fetchone()
+        if exists:
+            conn.execute(
+                "UPDATE farm_state SET visitor_checked_on = ? WHERE account_id = ?", (today, account_id)
+            )
+            return
+        state = conn.execute(
+            "SELECT visitor_checked_on FROM farm_state WHERE account_id = ?", (account_id,)
+        ).fetchone()
+        if state and (state["visitor_checked_on"] or "") == today:
+            return
+        rows = conn.execute(
+            "SELECT nickname FROM farm_animals WHERE account_id = ? AND nickname IS NOT NULL "
+            "UNION SELECT nickname FROM farm_visitors WHERE account_id = ? AND nickname IS NOT NULL",
+            (account_id, account_id),
+        ).fetchall()
+        existing = {row["nickname"] for row in rows}
+        visitor = farm_catalog.roll_visitor(account_id, weather["key"], existing, today)
+        conn.execute(
+            "INSERT INTO farm_visitors "
+            "(account_id, animal, nickname, personality, favorite, greeting, bond, appeared_on, last_gift_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, 0, ?, NULL)",
+            (account_id, visitor["animal"], visitor["nickname"], visitor["personality"],
+             visitor["favorite"], visitor["greeting"], today),
+        )
+        conn.execute(
+            "UPDATE farm_state SET visitor_checked_on = ? WHERE account_id = ?", (today, account_id)
+        )
+
+    def _visitor_dict(self, row) -> Dict[str, Any]:
+        animal = farm_catalog.ANIMALS.get(row["animal"], {})
+        bond = int(row["bond"] or 0)
+        relation = farm_catalog.relationship_info(bond)
+        favorite = row["favorite"] if "favorite" in row.keys() and row["favorite"] else animal.get("favorite_gift")
+        return {
+            "id": row["id"], "key": row["animal"], "is_visitor": True,
+            "name": animal.get("name", "どうぶつ"), "emoji": animal.get("emoji", "🐾"),
+            "nickname": row["nickname"], "personality": row["personality"],
+            "personality_name": farm_catalog.ANIMAL_PERSONALITIES.get(
+                row["personality"], farm_catalog.ANIMAL_PERSONALITIES["genki"]
+            )["name"],
+            "personality_emoji": farm_catalog.ANIMAL_PERSONALITIES.get(
+                row["personality"], farm_catalog.ANIMAL_PERSONALITIES["genki"]
+            )["emoji"],
+            "product": animal.get("product", "たべもの"),
+            "product_emoji": animal.get("product_emoji", "✨"),
+            "favorite_gift": favorite,
+            "greeting": row["greeting"] if "greeting" in row.keys() else "",
+            "bond": bond, "bond_max": farm_catalog.BOND_MAX,
+            "friendship_title": relation["name"], "relationship_name": relation["name"],
+            "friendship_next": 3 if bond < 3 else 6 if bond < 6 else 10 if bond < 10 else None,
+            "follow_bond": farm_catalog.FOLLOW_BOND,
+            "can_follow": bond >= farm_catalog.FOLLOW_BOND,
+            "gift_bond_left": self._bond_gift_left(row),
+            "can_invite": bond >= farm_catalog.BOND_MAX,
+            "appeared_on": row["appeared_on"], "last_gift_at": row["last_gift_at"],
+        }
+
     def get_farm(self, account_id: int) -> Dict[str, Any]:
         with self.lock, self._connect() as conn:
             conn.row_factory = sqlite3.Row
             self._ensure_farm_state(conn, account_id)
+            weather = self._weather(account_id, conn)
+            self._ensure_visitor(conn, account_id, weather)
             state = conn.execute("SELECT * FROM farm_state WHERE account_id = ?", (account_id,)).fetchone()
             # 主人公の空腹度を時間経過で更新（さぼると赤字）
             hunger = int(state["hunger"] or 0) if "hunger" in state.keys() else 0
@@ -761,6 +922,10 @@ class ProgressStore:
             animal_rows = conn.execute(
                 "SELECT * FROM farm_animals WHERE account_id = ? ORDER BY id", (account_id,)
             ).fetchall()
+            visitor_rows = conn.execute(
+                "SELECT * FROM farm_visitors WHERE account_id = ? AND appeared_on = ? ORDER BY id",
+                (account_id, weather["date"]),
+            ).fetchall()
             building_rows = conn.execute(
                 "SELECT * FROM farm_buildings WHERE account_id = ? ORDER BY building", (account_id,)
             ).fetchall()
@@ -771,6 +936,10 @@ class ProgressStore:
             gather_rows = {
                 row["spot"]: row
                 for row in conn.execute("SELECT * FROM farm_gathers WHERE account_id = ?", (account_id,))
+            }
+            fishing_rows = {
+                row["spot"]: row
+                for row in conn.execute("SELECT * FROM farm_fishing WHERE account_id = ?", (account_id,))
             }
             worker_rows = {
                 row["worker_key"]: row
@@ -788,7 +957,7 @@ class ProgressStore:
             crop_key = row["crop"] if row else None
             if crop_key in farm_catalog.CROPS:
                 crop = farm_catalog.CROPS[crop_key]
-                info = farm_catalog.growth_info(row["planted_at"], crop["grow"])
+                info = farm_catalog.growth_info(row["planted_at"], self._grow_seconds(crop, weather))
                 plots.append({
                     "index": index, "unlocked": True, "crop": crop_key,
                     "name": crop["name"], "emoji": crop["emoji"],
@@ -818,7 +987,12 @@ class ProgressStore:
                 "nickname": nickname, "personality": personality_key,
                 "personality_name": personality["name"], "personality_emoji": personality["emoji"],
                 "personality_description": personality["description"],
-                "bond": bond, "last_event": last_event,
+                "bond": bond, "bond_max": farm_catalog.BOND_MAX,
+                "friendship_title": farm_catalog.relationship_title(bond),
+                "follow_bond": farm_catalog.FOLLOW_BOND,
+                "can_follow": bond >= farm_catalog.FOLLOW_BOND,
+                "gift_bond_left": self._bond_gift_left(row),
+                "last_event": last_event,
             })
 
         buildings = []
@@ -849,6 +1023,19 @@ class ProgressStore:
             })
 
         skills = self._skill_info(conn, account_id)
+        fishing_profile = farm_catalog.fishing_profile(
+            skills["math"]["level"], skills["japanese"]["level"]
+        )
+        fishing = []
+        for key, spot in farm_catalog.FISHING_SPOTS.items():
+            row = fishing_rows.get(key)
+            remaining = farm_catalog.remaining_seconds(row["ready_at"]) if row else 0
+            fishing.append({
+                "key": key, "name": spot["name"], "emoji": spot["emoji"],
+                "description": spot["description"], "resource": spot["resource"],
+                "base_yield": spot["base_yield"], "interval": spot["interval"],
+                "ready": remaining == 0, "remaining": remaining,
+            })
         blueprints = []
         for key, blueprint in farm_catalog.TOOL_BLUEPRINTS.items():
             owned = key in tool_rows
@@ -899,6 +1086,8 @@ class ProgressStore:
             hired = bool(row["hired"])
             ready_at = row["ready_at"] if "ready_at" in row.keys() else None
             remaining = farm_catalog.remaining_seconds(ready_at) if hired and ready_at else 0
+            bond = int(row["bond"] or 0) if "bond" in row.keys() else 0
+            relation = farm_catalog.relationship_info(bond)
             workers.append({
                 "key": key,
                 "name": worker["name"],
@@ -908,6 +1097,12 @@ class ProgressStore:
                 "hire_cost": worker["hire_cost"],
                 "work_interval": worker["work_interval"],
                 "yield": worker["yield"],
+                "favorite_foods": worker.get("favorite_foods", []),
+                "bond": bond,
+                "relationship": relation,
+                "relationship_name": relation["name"],
+                "yield_bonus": relation["yield_bonus"],
+                "interval_cut": relation["interval_cut"],
                 "hired": hired,
                 "met_at": row["met_at"],
                 "hired_at": row["hired_at"] if "hired_at" in row.keys() else None,
@@ -933,14 +1128,18 @@ class ProgressStore:
                 "hunger_max": farm_catalog.HUNGER_MAX,
             },
             "inventory": inventory,
+            "weather": weather,
             "plots": plots,
             "animals": animals,
+            "visitors": [self._visitor_dict(row) for row in visitor_rows],
             "buildings": buildings,
             "tools": tools,
             "blueprints": blueprints,
             "skills": skills,
             "workshop_built": any(row["building"] == "workshop" for row in building_rows),
             "gathers": gathers,
+            "fishing": fishing,
+            "fishing_profile": fishing_profile,
             "workers": workers,
             "catalog": farm_catalog.catalog(),
             "expansion_cost": expansion_cost,
@@ -978,7 +1177,7 @@ class ProgressStore:
             if not row or row["crop"] not in farm_catalog.CROPS:
                 raise ValueError("この畑には 何も 植えていません")
             crop = farm_catalog.CROPS[row["crop"]]
-            info = farm_catalog.growth_info(row["planted_at"], crop["grow"])
+            info = farm_catalog.growth_info(row["planted_at"], self._grow_seconds(crop, self._weather(account_id, conn)))
             if not info["ready"]:
                 raise ValueError(f"まだ 育っていません（あと {info['remaining']} 秒）")
             self._add_resource(conn, account_id, crop["resource"], crop["yield"])
@@ -1001,6 +1200,13 @@ class ProgressStore:
             except Exception:
                 pass
         return max(0, min(farm_catalog.ANIMAL_FULLNESS_MAX, int(base)))
+
+    def _bond_gift_left(self, row) -> int:
+        """その日に まだ あげられる なかよし度の 残り。"""
+        if "bond_gift_date" not in row.keys() or row["bond_gift_date"] != farm_catalog.today_str():
+            return farm_catalog.GIFT_BOND_DAILY_CAP
+        gained = int(row["bond_gift_gain"] or 0) if "bond_gift_gain" in row.keys() else 0
+        return max(0, farm_catalog.GIFT_BOND_DAILY_CAP - gained)
 
     def buy_animal(self, account_id: int, animal_key: str) -> Dict[str, Any]:
         with self.lock, self._connect() as conn:
@@ -1034,9 +1240,9 @@ class ProgressStore:
         meta = farm_catalog.RESOURCE_META.get(resource)
         if not meta or meta.get("category") != "food" or int(meta.get("feed_value", 0)) <= 0:
             raise ValueError("その食べ物は どうぶつに あげられません")
-        # 畑の収穫物・飼料を中心に許可
-        if resource not in {"vegetable", "fruit", "carrot", "feed"}:
-            raise ValueError("畑の収穫物や飼料を あげてください")
+        # 畑の収穫物・釣ったさかな・飼料を許可
+        if resource not in {"vegetable", "fruit", "carrot", "feed", "fish", "big_fish"}:
+            raise ValueError("畑の収穫物、釣ったさかな、飼料を あげてください")
         with self.lock, self._connect() as conn:
             conn.row_factory = sqlite3.Row
             self._ensure_farm_state(conn, account_id)
@@ -1058,17 +1264,150 @@ class ProgressStore:
             if resource in animal_def.get("favorite_food", []):
                 gain_per += 6
             fullness = min(farm_catalog.ANIMAL_FULLNESS_MAX, fullness + gain_per * amount)
-            bond = row["bond"] if "bond" in row.keys() and row["bond"] is not None else 0
-            bond = bond + max(1, amount // 2)
+            old_bond = int(row["bond"] or 0) if "bond" in row.keys() else 0
+            today = farm_catalog.today_str()
+            bond_gain = min(max(1, amount // 2), self._bond_gift_left(row), farm_catalog.BOND_MAX - old_bond)
+            bond = old_bond + bond_gain
+            gift_gain = int(row["bond_gift_gain"] or 0) if (
+                "bond_gift_date" in row.keys() and row["bond_gift_date"] == today
+            ) else 0
             nickname = row["nickname"] if "nickname" in row.keys() and row["nickname"] else animal_def["name"]
             msg = f"{nickname} に {meta['name']} を あげた！ 満腹度 {fullness}%"
+            if bond_gain:
+                msg += f"（なかよし度 +{bond_gain}）"
             conn.execute(
-                "UPDATE farm_animals SET fullness = ?, bond = ?, last_event = ?, ready_at = ? WHERE id = ?",
-                (fullness, bond, msg, farm_catalog.now_iso(), animal_id),
+                "UPDATE farm_animals SET fullness = ?, bond = ?, last_event = ?, ready_at = ?, "
+                "bond_gift_date = ?, bond_gift_gain = ? WHERE id = ?",
+                (fullness, bond, msg, farm_catalog.now_iso(), today, gift_gain + bond_gain, animal_id),
             )
             conn.execute("UPDATE farm_state SET exp = exp + ? WHERE account_id = ?", (amount, account_id))
         data = self.get_farm(account_id)
-        data["event"] = {"message": msg}
+        data["event"] = {
+            "message": msg, "bond_gain": bond_gain,
+            "can_follow": bond >= farm_catalog.FOLLOW_BOND,
+            "gift_bond_left": max(0, farm_catalog.GIFT_BOND_DAILY_CAP - gift_gain - bond_gain),
+        }
+        return data
+
+    def _gift_creature(self, account_id: int, creature_id: int, resource: str, amount: int,
+                       visitor: bool) -> Dict[str, Any]:
+        """どうぶつ／ひょう客に 食材や料理を あげて、なかよし度を 少しずつ 上げる。"""
+        if amount < 1:
+            raise ValueError("あげる数は1以上にしてください")
+        meta = farm_catalog.RESOURCE_META.get(resource)
+        if not meta or meta.get("category") not in {"food", "dish"} or int(meta.get("gift_value", 0)) <= 0:
+            raise ValueError("食材か料理を あげてください")
+        table = "farm_visitors" if visitor else "farm_animals"
+        label = "ひょう客" if visitor else "どうぶつ"
+        with self.lock, self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            self._ensure_farm_state(conn, account_id)
+            weather = self._weather(account_id, conn)
+            row = conn.execute(
+                f"SELECT * FROM {table} WHERE id = ? AND account_id = ?", (creature_id, account_id)
+            ).fetchone()
+            if not row:
+                raise ValueError(f"{label}が 見つかりません")
+            old_bond = int(row["bond"] or 0)
+            if old_bond >= farm_catalog.BOND_MAX:
+                raise ValueError("もう いっぱい 仲良く なってるよ")
+            left = self._bond_gift_left(row)
+            if left <= 0:
+                raise ValueError("きょうは もう なかよし度が あがらないよ。また 明日 あげてね")
+
+            animal_def = farm_catalog.ANIMALS.get(row["animal"], {})
+            favorite_keys = list(animal_def.get("favorite_food", []))
+            if animal_def.get("favorite_gift"):
+                favorite_keys.append(animal_def["favorite_gift"])
+            if visitor and row["favorite"] and "favorite" in row.keys():
+                favorite_keys.append(row["favorite"])
+            favorite = resource in favorite_keys
+            # 一度に たくさん あげても なかよし度は 1回1ポイント。好物・天気も 1日の上限まで。
+            raw_gain = farm_catalog.GIFT_BOND_GAIN + (1 if favorite else 0)
+            weather_bonus = bool(visitor and weather.get("friendship_bonus"))
+            if weather_bonus:
+                raw_gain += 1
+            gain = max(0, min(raw_gain, left, farm_catalog.BOND_MAX - old_bond))
+            inv = self._inventory(conn, account_id)
+            if inv.get(resource, 0) < amount:
+                raise ValueError(f"{meta['name']} が 足りません")
+            self._add_resource(conn, account_id, resource, -amount)
+
+            new_bond = old_bond + gain
+            today = farm_catalog.today_str()
+            gift_gain = int(row["bond_gift_gain"] or 0) if (
+                "bond_gift_date" in row.keys() and row["bond_gift_date"] == today
+            ) else 0
+            nickname = row["nickname"] if "nickname" in row.keys() and row["nickname"] else animal_def.get("name", label)
+            if visitor:
+                conn.execute(
+                    "UPDATE farm_visitors SET bond = ?, last_gift_at = ?, bond_gift_date = ?, bond_gift_gain = ? "
+                    "WHERE id = ?",
+                    (new_bond, farm_catalog.now_iso(), today, gift_gain + gain, creature_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE farm_animals SET bond = ?, last_event = ?, ready_at = ?, "
+                    "bond_gift_date = ?, bond_gift_gain = ? WHERE id = ?",
+                    (new_bond, f"{nickname} に {meta['name']} を あげた（なかよし度 +{gain}）",
+                     farm_catalog.now_iso(), today, gift_gain + gain, creature_id),
+                )
+            conn.execute("UPDATE farm_state SET exp = exp + ? WHERE account_id = ?", (amount * 2, account_id))
+        title = farm_catalog.relationship_title(new_bond)
+        message = (
+            f"💛 {nickname} に {meta['name']} を あげた！ なかよし度 +{gain}（{title}）"
+            + ("　たいせつな ともになったよ！" if new_bond >= farm_catalog.BOND_MAX else "")
+            + ("　きょうは これまで！" if left - gain <= 0 else "")
+        )
+        event = {
+            "message": message, "favorite": favorite, "bond_gain": gain,
+            "bond": new_bond, "friendship_title": title,
+            "can_invite": visitor and new_bond >= farm_catalog.BOND_MAX,
+            "can_follow": new_bond >= farm_catalog.FOLLOW_BOND,
+            "weather_bonus": weather_bonus, "gift_bond_left": left - gain,
+        }
+        data = self.get_farm(account_id)
+        data["event"] = event
+        return data
+
+    def gift_animal(self, account_id: int, animal_id: int, resource: str, amount: int = 1) -> Dict[str, Any]:
+        return self._gift_creature(account_id, animal_id, resource, amount, visitor=False)
+
+    def gift_visitor(self, account_id: int, visitor_id: int, resource: str, amount: int = 1) -> Dict[str, Any]:
+        return self._gift_creature(account_id, visitor_id, resource, amount, visitor=True)
+
+    def invite_visitor(self, account_id: int, visitor_id: int) -> Dict[str, Any]:
+        """なかよし度 10 になった ひょう客を 牧場の 仲間にする。"""
+        with self.lock, self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            self._ensure_farm_state(conn, account_id)
+            row = conn.execute(
+                "SELECT * FROM farm_visitors WHERE id = ? AND account_id = ?", (visitor_id, account_id)
+            ).fetchone()
+            if not row:
+                raise ValueError("ひょう客が 見つかりません")
+            bond = int(row["bond"] or 0)
+            if bond < farm_catalog.BOND_MAX:
+                raise ValueError(
+                    f"まだ 仲良く なっていません（なかよし度 {bond} / {farm_catalog.BOND_MAX}）"
+                )
+            if row["animal"] not in farm_catalog.ANIMALS:
+                raise ValueError("その どうぶつは いません")
+            now = farm_catalog.now_iso()
+            conn.execute(
+                "INSERT INTO farm_animals (account_id, animal, ready_at, nickname, personality, bond, last_event, fullness) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
+                (account_id, row["animal"], now, row["nickname"], row["personality"], bond,
+                 f"{row['nickname']} が 牧場の 仲間になりました！"),
+            )
+            conn.execute("DELETE FROM farm_visitors WHERE id = ?", (visitor_id,))
+            # 招待した分の ひょう客は もう いない。次の get_farm で 新しい子が 広場に 来る。
+            conn.execute(
+                "UPDATE farm_state SET exp = exp + 20, visitor_checked_on = NULL WHERE account_id = ?",
+                (account_id,),
+            )
+        data = self.get_farm(account_id)
+        data["event"] = {"message": f"🎉 {row['nickname']} が 牧場の 仲間になりました！"}
         return data
 
     def collect_animal(self, account_id: int, animal_id: int) -> Dict[str, Any]:
@@ -1138,6 +1477,68 @@ class ProgressStore:
             )
             conn.execute("UPDATE farm_state SET exp = exp + 5 WHERE account_id = ?", (account_id,))
         return self.get_farm(account_id)
+
+    def fishing(self, account_id: int, spot_key: str, on_boat: bool = False,
+                rng: random.Random | None = None) -> Dict[str, Any]:
+        """川／湖で釣りをする。腕前は算数＋国語スキルのレベルで決まる。"""
+        spot = farm_catalog.FISHING_SPOTS.get(spot_key)
+        if not spot:
+            raise ValueError("その場所では 釣れません")
+        with self.lock, self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            self._ensure_farm_state(conn, account_id)
+            if on_boat:
+                has_boat = conn.execute(
+                    "SELECT 1 FROM farm_tools WHERE account_id = ? AND tool_key = 'boat'",
+                    (account_id,),
+                ).fetchone()
+                if not has_boat:
+                    raise ValueError("ボートが ありません。工房で 作ってください")
+            row = conn.execute(
+                "SELECT ready_at FROM farm_fishing WHERE account_id = ? AND spot = ?",
+                (account_id, spot_key),
+            ).fetchone()
+            remaining = farm_catalog.remaining_seconds(row["ready_at"]) if row else 0
+            if remaining > 0:
+                raise ValueError(f"まだ 釣れません（あと {remaining} 秒）")
+
+            xps = self._skill_xp(conn, account_id)
+            profile = farm_catalog.fishing_profile(
+                farm_catalog.skill_level(xps.get("math", 0)),
+                farm_catalog.skill_level(xps.get("japanese", 0)),
+            )
+            result = farm_catalog.roll_fishing(profile, spot, on_boat, rng)
+
+            next_at = (datetime.now() + timedelta(seconds=spot["interval"])).isoformat(timespec="seconds")
+            conn.execute(
+                "INSERT INTO farm_fishing (account_id, spot, ready_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(account_id, spot) DO UPDATE SET ready_at = excluded.ready_at",
+                (account_id, spot_key, next_at),
+            )
+            if result["success"]:
+                if result["fish"]:
+                    self._add_resource(conn, account_id, "fish", result["fish"])
+                if result["big_fish"]:
+                    self._add_resource(conn, account_id, "big_fish", result["big_fish"])
+                conn.execute("UPDATE farm_state SET exp = exp + 5 WHERE account_id = ?", (account_id,))
+            else:
+                conn.execute("UPDATE farm_state SET exp = exp + 1 WHERE account_id = ?", (account_id,))
+
+        caught = []
+        if result["fish"]:
+            caught.append(f"🐟 さかな+{result['fish']}")
+        if result["big_fish"]:
+            caught.append(f"🐠 おおさかな+{result['big_fish']}")
+        message = (
+            f"🎣 {spot['name']}で 大漁！ {' / '.join(caught)}（{result['rank_name']}）"
+            if result["success"] else
+            f"🎣 {spot['name']}で 釣りを したけど 逃げちゃった… スキルを 上げると 上手に なります"
+        )
+        result["message"] = message
+        data = self.get_farm(account_id)
+        data["event"] = {"message": message}
+        data["fishing_result"] = result
+        return data
 
     def buy_building(self, account_id: int, building_key: str) -> Dict[str, Any]:
         with self.lock, self._connect() as conn:
@@ -1461,8 +1862,11 @@ class ProgressStore:
                 for resource, amount in resource_costs.items():
                     self._add_resource(conn, account_id, resource, -amount)
 
+            bond = int(row["bond"] or 0) if "bond" in row.keys() else 0
+            relation = farm_catalog.relationship_info(bond)
+            interval = max(30, int(worker["work_interval"]) - relation["interval_cut"])
             now = datetime.now()
-            ready_at = (now + timedelta(seconds=worker["work_interval"])).isoformat(timespec="seconds")
+            ready_at = (now + timedelta(seconds=interval)).isoformat(timespec="seconds")
             conn.execute(
                 "UPDATE farm_workers SET hired = 1, hired_at = ?, ready_at = ? WHERE account_id = ? AND worker_key = ?",
                 (now.isoformat(timespec="seconds"), ready_at, account_id, worker_key),
@@ -1488,9 +1892,16 @@ class ProgressStore:
             if farm_catalog.remaining_seconds(row["ready_at"]) > 0:
                 remaining = farm_catalog.remaining_seconds(row["ready_at"])
                 raise ValueError(f"まだ はたらき中です（あと {remaining} 秒）")
-            for resource, amount in worker.get("yield", {}).items():
+            bond = int(row["bond"] or 0) if "bond" in row.keys() else 0
+            relation = farm_catalog.relationship_info(bond)
+            multiplier = (100 + relation["yield_bonus"]) / 100
+            results = []
+            for resource, base_amount in worker.get("yield", {}).items():
+                amount = max(1, round(int(base_amount) * multiplier)) if multiplier > 1 else int(base_amount)
                 self._add_resource(conn, account_id, resource, amount)
-            next_at = (datetime.now() + timedelta(seconds=worker["work_interval"])).isoformat(timespec="seconds")
+                results.append((resource, amount))
+            interval = max(30, int(worker["work_interval"]) - relation["interval_cut"])
+            next_at = (datetime.now() + timedelta(seconds=interval)).isoformat(timespec="seconds")
             conn.execute(
                 "UPDATE farm_workers SET ready_at = ? WHERE account_id = ? AND worker_key = ?",
                 (next_at, account_id, worker_key),
@@ -1498,10 +1909,96 @@ class ProgressStore:
             conn.execute("UPDATE farm_state SET exp = exp + 5 WHERE account_id = ?", (account_id,))
         data = self.get_farm(account_id)
         gained = " / ".join(
-            f"{farm_catalog.RESOURCE_META.get(r, {}).get('name', r)}+{a}"
-            for r, a in worker.get("yield", {}).items()
+            f"{farm_catalog.RESOURCE_META.get(r, {}).get('name', r)}+{a}" for r, a in results
         )
-        data["event"] = {"message": f"{worker['name']} が仕事を終えました！ {gained}"}
+        bonus_text = f"（{relation['name']}ボーナス +{relation['yield_bonus']}%）" if relation["yield_bonus"] else ""
+        data["event"] = {"message": f"{worker['name']} が仕事を終えました！ {gained}{bonus_text}"}
+        return data
+
+    def cook(self, account_id: int, dish_key: str, amount: int = 1) -> Dict[str, Any]:
+        if amount < 1:
+            raise ValueError("つくる数は1以上にしてください")
+        dish = farm_catalog.DISHES.get(dish_key)
+        if not dish:
+            raise ValueError("その料理は 知りません")
+        costs = {key: int(value) for key, value in dish.get("ingredients", {}).items() if int(value) > 0}
+        with self.lock, self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            self._ensure_farm_state(conn, account_id)
+            inventory = self._inventory(conn, account_id)
+            lack = [
+                f"{farm_catalog.RESOURCE_META.get(key, {}).get('name', key)} "
+                f"{inventory.get(key, 0)}/{need * amount}"
+                for key, need in costs.items() if inventory.get(key, 0) < need * amount
+            ]
+            if lack:
+                raise ValueError(f"材料が 足りません（{' / '.join(lack)}）")
+            for key, need in costs.items():
+                self._add_resource(conn, account_id, key, -need * amount)
+            self._add_resource(conn, account_id, dish_key, amount)
+            cook_exp = int(dish.get("cook_exp", 0)) * amount
+            if cook_exp:
+                conn.execute(
+                    "UPDATE farm_state SET exp = exp + ? WHERE account_id = ?", (cook_exp, account_id)
+                )
+        data = self.get_farm(account_id)
+        used = " / ".join(
+            f"{farm_catalog.RESOURCE_META.get(key, {}).get('name', key)}{need * amount}こ"
+            for key, need in costs.items()
+        )
+        data["event"] = {
+            "message": f"{dish['emoji']} {dish['name']} を {amount}こ 作った！（{used}）",
+            "dish": dish_key, "amount": amount, "exp": cook_exp,
+        }
+        return data
+
+    def gift_worker(self, account_id: int, worker_key: str, resource: str, amount: int = 1) -> Dict[str, Any]:
+        if amount < 1:
+            raise ValueError("おくる数は1以上にしてください")
+        meta = farm_catalog.RESOURCE_META.get(resource)
+        gift_value = int(meta.get("gift_value", 0)) if meta else 0
+        if not meta or meta.get("category") not in ("food", "dish") or gift_value <= 0:
+            raise ValueError("この おくりものは 受け取ってもらえません")
+        with self.lock, self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            self._ensure_farm_state(conn, account_id)
+            worker = farm_catalog.WORKER_CANDIDATES.get(worker_key)
+            if not worker:
+                raise ValueError("その働き手は いません")
+            row = conn.execute(
+                "SELECT * FROM farm_workers WHERE account_id = ? AND worker_key = ?",
+                (account_id, worker_key),
+            ).fetchone()
+            if not row:
+                raise ValueError("まだ この人には 出会っていません")
+            inventory = self._inventory(conn, account_id)
+            if inventory.get(resource, 0) < amount:
+                raise ValueError(f"{meta['name']} が 足りません")
+            favorite = resource in worker.get("favorite_foods", [])
+            offered_gain = gift_value * amount + (2 * amount if favorite else 0)
+            bond_before = int(row["bond"] or 0) if "bond" in row.keys() else 0
+            max_bond = int(farm_catalog.RELATIONSHIP_LEVELS[-1]["bond"])
+            bond_after = min(max_bond, bond_before + offered_gain)
+            self._add_resource(conn, account_id, resource, -amount)
+            conn.execute(
+                "UPDATE farm_workers SET bond = ? WHERE account_id = ? AND worker_key = ?",
+                (bond_after, account_id, worker_key),
+            )
+            conn.execute("UPDATE farm_state SET exp = exp + ? WHERE account_id = ?", (amount, account_id))
+        before = farm_catalog.relationship_title(bond_before)
+        after = farm_catalog.relationship_title(bond_after)
+        gained = bond_after - bond_before
+        favorite_text = " 好物だったので きずなが さらに ふかまった！" if favorite else ""
+        capped_text = " もう これ以上 なかよしには なれません。" if offered_gain > gained else ""
+        data = self.get_farm(account_id)
+        data["event"] = {
+            "message": (
+                f"{worker['emoji']} {worker['name']} に {meta['emoji']} {meta['name']} を {amount}こ あげた！"
+                f" きずな +{gained}（{before} → {after}）{favorite_text}{capped_text}"
+            ),
+            "worker_key": worker_key, "bond_before": bond_before, "bond_after": bond_after,
+            "bond_gain": gained, "favorite": favorite, "relationship": after,
+        }
         return data
 
     def convert_to_feed(self, account_id: int, resource: str, amount: int = 1) -> Dict[str, Any]:
@@ -1531,8 +2028,10 @@ class ProgressStore:
             raise ValueError("食べる数は1以上にしてください")
         meta = farm_catalog.RESOURCE_META.get(resource)
         eat_value = int(meta.get("eat_value", 0)) if meta else 0
-        if not meta or meta.get("category") != "food" or eat_value <= 0:
+        if not meta or meta.get("category") not in ("food", "dish") or eat_value <= 0:
             raise ValueError("その食べ物は 食べられません")
+        dish = farm_catalog.DISHES.get(resource)
+        effects = dish.get("effects", {}) if dish else {}
         with self.lock, self._connect() as conn:
             conn.row_factory = sqlite3.Row
             self._ensure_farm_state(conn, account_id)
@@ -1547,8 +2046,56 @@ class ProgressStore:
                 "UPDATE farm_state SET hunger = ?, hunger_updated_at = ? WHERE account_id = ?",
                 (new_hunger, farm_catalog.now_iso(), account_id),
             )
+
+            exp_gain = int(effects.get("exp", 0)) * amount
+            if exp_gain:
+                conn.execute("UPDATE farm_state SET exp = exp + ? WHERE account_id = ?", (exp_gain, account_id))
+            skill_changes = []
+            for skill_key, xp_value in (effects.get("skill_xp") or {}).items():
+                change = self._grant_skill_xp(conn, account_id, skill_key, int(xp_value) * amount)
+                if change:
+                    skill_changes.append(change)
+
+            bond_changes = []
+            bond_gain = int(effects.get("resident_bond", 0)) * amount
+            if bond_gain:
+                max_bond = int(farm_catalog.RELATIONSHIP_LEVELS[-1]["bond"])
+                rows = conn.execute(
+                    "SELECT worker_key, bond FROM farm_workers WHERE account_id = ?", (account_id,)
+                ).fetchall()
+                for row in rows:
+                    before = int(row["bond"] or 0)
+                    after = min(max_bond, before + bond_gain)
+                    if after == before:
+                        continue
+                    conn.execute(
+                        "UPDATE farm_workers SET bond = ? WHERE account_id = ? AND worker_key = ?",
+                        (after, account_id, row["worker_key"]),
+                    )
+                    worker = farm_catalog.WORKER_CANDIDATES.get(row["worker_key"], {})
+                    bond_changes.append({
+                        "worker_key": row["worker_key"],
+                        "name": worker.get("name", row["worker_key"]),
+                        "before": before, "after": after,
+                        "before_title": farm_catalog.relationship_title(before),
+                        "after_title": farm_catalog.relationship_title(after),
+                    })
+        details = [f"空腹度が {new_hunger}% になりました"]
+        if exp_gain:
+            details.append(f"牧場EXP+{exp_gain}")
+        for change in skill_changes:
+            if change["leveled_up"]:
+                details.append(f"{change['emoji']} {change['name']} Lv.{change['after_level']} に レベルアップ！")
+            else:
+                details.append(f"{change['emoji']} {change['name']}XP+{change['gained']}")
+        if bond_changes:
+            names = " / ".join(change["name"] for change in bond_changes)
+            details.append(f"{names} と の きずな +{bond_gain}")
         data = self.get_farm(account_id)
-        data["event"] = {"message": f"{meta['emoji']} {meta['name']}を食べて、空腹度が {new_hunger}% になりました！"}
+        data["event"] = {
+            "message": f"{meta['emoji']} {meta['name']}を食べて、{' / '.join(details)}！",
+            "effects": {"hunger": new_hunger, "exp": exp_gain, "skill_xp": skill_changes, "resident_bond": bond_changes},
+        }
         return data
 
     def clear(self, account_id: Optional[int] = None) -> None:
@@ -1564,6 +2111,7 @@ class ProgressStore:
                 conn.execute("DELETE FROM farm_buildings")
                 conn.execute("DELETE FROM farm_inventory")
                 conn.execute("DELETE FROM farm_gathers")
+                conn.execute("DELETE FROM farm_fishing")
                 conn.execute("DELETE FROM farm_state")
             else:
                 conn.execute("DELETE FROM answers WHERE account_id = ?", (account_id,))
@@ -1576,6 +2124,7 @@ class ProgressStore:
                 conn.execute("DELETE FROM farm_buildings WHERE account_id = ?", (account_id,))
                 conn.execute("DELETE FROM farm_inventory WHERE account_id = ?", (account_id,))
                 conn.execute("DELETE FROM farm_gathers WHERE account_id = ?", (account_id,))
+                conn.execute("DELETE FROM farm_fishing WHERE account_id = ?", (account_id,))
                 conn.execute("DELETE FROM farm_state WHERE account_id = ?", (account_id,))
                 conn.execute(
                     "UPDATE accounts SET total_points = 0, wallet = 0, streak = 0, best_streak = 0 WHERE id = ?",
