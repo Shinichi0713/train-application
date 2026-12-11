@@ -282,6 +282,234 @@ def gen_circle_area(rng: random.Random, grade: int, difficulty: str, qid: str) -
     return _gen_circle(rng, grade, difficulty, qid, "circle_area")
 
 
+def gen_word_problem(rng: random.Random, grade: int, difficulty: str, qid: str) -> Question:
+    """学年に合わせた文章題。計算だけでなく場面を読んで考える。"""
+    names = ["はると", "ゆい", "そうた", "めい", "りく", "あかり", "けんた", "さくら"]
+    items = [
+        ("りんご", "こ"), ("みかん", "こ"), ("あめ", "こ"), ("シール", "まい"),
+        ("えんぴつ", "本"), ("カード", "まい"), ("クッキー", "こ"), ("本", "さつ"),
+    ]
+    name1, name2 = rng.sample(names, 2)
+    item, unit = rng.choice(items)
+
+    def q(prompt: str, answer: int, note: str, spread: int = 5) -> Question:
+        question = Question(qid, "算数", grade, "word_problem", prompt, str(answer), note)
+        question.choices = _number_choices(rng, answer, spread)
+        return question
+
+    if grade == 1:
+        kind = rng.choice(["add", "sub", "compare", "make10", "group"])
+        a = rng.randint(2, 9)
+        b = rng.randint(1, min(9, 10 - a) if kind == "make10" else 8)
+        if kind == "add":
+            return q(
+                f"{name1}さんは {item}を {a}{unit} もっています。{name2}さんから {b}{unit} もらいました。ぜんぶで 何{unit}ですか？",
+                a + b,
+                f"{a} + {b} = {a + b} なので、ぜんぶで {a + b}{unit}です。",
+            )
+        if kind == "sub":
+            total = rng.randint(5, 10)
+            take = rng.randint(1, total - 1)
+            return q(
+                f"{item}が {total}{unit} あります。{take}{unit} たべると、のこりは 何{unit}ですか？",
+                total - take,
+                f"{total} − {take} = {total - take} なので、のこりは {total - take}{unit}です。",
+            )
+        if kind == "compare":
+            x, y = rng.sample(range(1, 11), 2)
+            return q(
+                f"{name1}さんは {item}を {x}{unit}、{name2}さんは {y}{unit} もっています。ちがいは 何{unit}ですか？",
+                abs(x - y),
+                f"{max(x, y)} − {min(x, y)} = {abs(x - y)} なので、ちがいは {abs(x - y)}{unit}です。",
+            )
+        if kind == "make10":
+            need = 10 - a
+            return q(
+                f"{item}が {a}{unit} あります。10{unit} にするには、あと 何{unit} ひつようですか？",
+                need,
+                f"{a} + {need} = 10 なので、あと {need}{unit}です。",
+            )
+        # group
+        boxes = rng.randint(2, 5)
+        each = rng.randint(1, 4)
+        return q(
+            f"ふくろに {item}が {each}{unit} ずつ 入っています。{boxes}ふくろ だと ぜんぶで 何{unit}ですか？",
+            boxes * each,
+            f"{each} を {boxes} 回 たすと {boxes * each} です。{each}×{boxes}={boxes * each}{unit}です。",
+        )
+
+    if grade == 2:
+        kind = rng.choice(["add", "sub", "mul", "div", "money"])
+        if kind == "add":
+            a, b = rng.randint(10, 60), rng.randint(10, 39)
+            return q(f"{name1}さんは {a}ページの本を読みました。つぎの日に {b}ページ 読みました。あわせて 何ページですか？",
+                     a + b, f"{a} + {b} = {a + b} ページです。", 10)
+        if kind == "sub":
+            a, b = rng.randint(30, 99), rng.randint(10, 29)
+            return q(f"お店に {item}が {a}{unit} ありました。{b}{unit} うれました。のこりは 何{unit}ですか？",
+                     a - b, f"{a} − {b} = {a - b}{unit}です。", 10)
+        if kind == "mul":
+            each = rng.randint(2, 9)
+            count = rng.randint(2, 9)
+            return q(f"{item}を 1ふくろ {each}{unit}ずつ、{count}ふくろ 買いました。ぜんぶで 何{unit}ですか？",
+                     each * count, f"{each} × {count} = {each * count}{unit}です。")
+        if kind == "div":
+            each = rng.randint(2, 9)
+            count = rng.randint(2, 9)
+            total = each * count
+            return q(f"{item}が {total}{unit} あります。{count}人で 同じ数ずつ 分けると、1人 何{unit}ですか？",
+                     each, f"{total} ÷ {count} = {each} なので、1人 {each}{unit}です。")
+        # money
+        price = rng.randint(2, 9) * 10
+        paid = rng.choice([100, 500, 1000])
+        if price >= paid:
+            paid = 1000
+        return q(f"{price}円の おかしを {paid}円で 買いました。おつりは 何円ですか？",
+                 paid - price, f"{paid} − {price} = {paid - price} 円です。", 20)
+
+    if grade == 3:
+        kind = rng.choice(["mul", "div", "time", "length", "multi"])
+        if kind == "mul":
+            a, b = rng.randint(12, 39), rng.randint(2, 9)
+            return q(f"1はこに {item}が {a}{unit} 入っています。{b}はこ だと ぜんぶで 何{unit}ですか？",
+                     a * b, f"{a} × {b} = {a * b}{unit}です。", 15)
+        if kind == "div":
+            b = rng.randint(3, 9)
+            a = b * rng.randint(6, 20)
+            return q(f"{a}cmの リボンを {b}cmずつ 切ります。何本 できますか？",
+                     a // b, f"{a} ÷ {b} = {a // b} 本です。", 6)
+        if kind == "time":
+            start_h = rng.randint(1, 9)
+            start_m = rng.choice([0, 10, 20, 30, 40, 50])
+            add_m = rng.choice([20, 30, 40, 50])
+            total_m = start_m + add_m
+            end_h = start_h + total_m // 60
+            end_m = total_m % 60
+            answer = end_h * 100 + end_m
+            question = Question(qid, "算数", grade, "word_problem",
+                                f"{start_h}時{start_m}分に 家を出て、{add_m}分 歩きました。着いた時こくは 何時何分ですか？（例: 2時5分→205）",
+                                str(answer),
+                                f"{start_m}分 + {add_m}分 = {total_m}分なので、{end_h}時{end_m}分です。")
+            choices = [str(answer), str((end_h + 1) * 100 + end_m), str(end_h * 100 + ((end_m + 10) % 60)), str((start_h) * 100 + total_m)]
+            question.choices = pick_choices(rng, str(answer), choices)
+            return question
+        if kind == "length":
+            m = rng.randint(1, 3)
+            cm = rng.randint(10, 90)
+            total = m * 100 + cm
+            return q(f"{m}m {cm}cm のテープは、ぜんぶで 何cmですか？",
+                     total, f"1m = 100cm なので、{m}×100 + {cm} = {total}cmです。", 30)
+        # multi
+        a, b, c = rng.randint(20, 80), rng.randint(10, 40), rng.randint(2, 6)
+        return q(f"{name1}さんは {a}円 もっています。{b}円の {item}を {c}こ 買うと、あわせて 何円になりますか？（もっているお金と代金の合計）",
+                 a + b * c, f"代金は {b}×{c}={b*c}円、あわせて {a}+{b*c}={a+b*c}円です。", 30)
+
+    if grade == 4:
+        kind = rng.choice(["multi", "area", "angle", "perimeter", "unit_price"])
+        if kind == "multi":
+            a, b, c = rng.randint(100, 400), rng.randint(20, 80), rng.randint(2, 6)
+            return q(f"1本 {b}円の ペンを {c}本と、{a}円の ノートを 1さつ 買いました。代金は ぜんぶで 何円ですか？",
+                     b * c + a, f"{b}×{c}={b*c}、{b*c}+{a}={b*c+a}円です。", 40)
+        if kind == "area":
+            w, h = rng.randint(4, 15), rng.randint(3, 12)
+            return q(f"たて {h}m、よこ {w}m の 花だんの 面積は 何m²ですか？",
+                     w * h, f"面積は たて×よこ なので、{h}×{w}={w*h}m²です。", 12)
+        if kind == "perimeter":
+            w, h = rng.randint(5, 20), rng.randint(5, 20)
+            return q(f"たて {h}cm、よこ {w}cm の 長方形の まわりの長さは 何cmですか？",
+                     (w + h) * 2, f"({h}+{w})×2={(w+h)*2}cmです。", 10)
+        if kind == "angle":
+            a1, a2 = rng.randint(30, 80), rng.randint(30, 80)
+            ans = 180 - a1 - a2
+            return q(f"三角形の 2つの角が {a1}度 と {a2}度 です。のこりの角は 何度ですか？",
+                     ans, f"三角形の角の和は180度なので、180−{a1}−{a2}={ans}度です。", 10)
+        # unit price
+        count = rng.randint(3, 8)
+        unitp = rng.randint(30, 120)
+        total = count * unitp
+        return q(f"{item}が {count}{unit} で {total}円 です。1{unit}あたり 何円ですか？",
+                 unitp, f"{total}÷{count}={unitp}円です。", 15)
+
+    if grade == 5:
+        kind = rng.choice(["percent", "average", "volume", "speed", "fraction"])
+        if kind == "percent":
+            whole = rng.choice([20, 40, 50, 80, 100, 200])
+            rate = rng.choice([10, 20, 25, 40, 50])
+            part = whole * rate // 100
+            return q(f"{whole}人の クラスで、{rate}%が 図書室に 行きました。図書室に 行ったのは 何人ですか？",
+                     part, f"{whole}×{rate}/100={part}人です。", 10)
+        if kind == "average":
+            count = rng.randint(3, 5)
+            mean = rng.randint(60, 95)
+            values = [mean + rng.randint(-8, 8) for _ in range(count - 1)]
+            last = mean * count - sum(values)
+            values.append(last)
+            rng.shuffle(values)
+            return q(f"テストの点数が {', '.join(map(str, values))} 点でした。平均は 何点ですか？",
+                     mean, f"合計{sum(values)}÷{count}={mean}点です。", 8)
+        if kind == "volume":
+            a, b, c = rng.randint(2, 8), rng.randint(2, 8), rng.randint(2, 8)
+            return q(f"たて {a}cm、よこ {b}cm、高さ {c}cm の 直方体の 箱に 入る 体積は 何cm³ですか？",
+                     a * b * c, f"{a}×{b}×{c}={a*b*c}cm³です。", 15)
+        if kind == "speed":
+            speed = rng.randint(40, 80)
+            hours = rng.randint(2, 5)
+            return q(f"時速 {speed}km で {hours}時間 走ると、何km 進みますか？",
+                     speed * hours, f"道のり=速さ×時間 なので、{speed}×{hours}={speed*hours}kmです。", 20)
+        # fraction
+        den = rng.choice([4, 5, 6, 8])
+        a = rng.randint(1, den - 2)
+        b = rng.randint(1, den - a - 1)
+        ans_num = a + b
+        question = Question(qid, "算数", grade, "word_problem",
+                            f"ジュースが {a}/{den}L あります。{b}/{den}L 追加すると、ぜんぶで 何Lですか？（分数で）",
+                            fmt_fraction(Fraction(ans_num, den)),
+                            f"分母が同じなので {a}+{b}={ans_num}、答えは {fmt_fraction(Fraction(ans_num, den))}Lです。")
+        correct = fmt_fraction(Fraction(ans_num, den))
+        question.choices = pick_choices(rng, correct, [
+            fmt_fraction(Fraction(max(1, ans_num - 1), den)),
+            fmt_fraction(Fraction(ans_num + 1, den + 1)),
+            fmt_fraction(Fraction(ans_num, den + 2)),
+        ])
+        return question
+
+    # grade 6
+    kind = rng.choice(["ratio", "percent", "speed", "circle", "proportion"])
+    if kind == "ratio":
+        base = rng.randint(2, 12)
+        a = rng.randint(2, 6)
+        b = rng.randint(3, 9)
+        return q(f"水{a * base}mLに対してジュース{b * base}mLを混ぜます。水が{a * 10}mLならジュースは何mLですか？",
+                 b * 10, f"比は {a}:{b} です。水が {a*10}mL（{a}×10）なので、ジュースは {b}×10={b*10}mLです。", 15)
+    if kind == "percent":
+        whole = rng.choice([200, 300, 400, 500, 800, 1000])
+        rate = rng.choice([5, 8, 12, 15, 20, 25, 30])
+        part = whole * rate // 100
+        return q(f"{whole}円の品物が {rate}%引きで売られています。値引きは何円ですか？",
+                 part, f"{whole}×{rate}/100={part}円です。", 20)
+    if kind == "speed":
+        distance = rng.choice([120, 180, 240, 300, 360])
+        hours = rng.choice([2, 3, 4, 5, 6])
+        speed = distance // hours
+        return q(f"{distance}kmの道のりを {hours}時間で進みました。時速は何kmですか？",
+                 speed, f"速さ=道のり÷時間 なので、{distance}÷{hours}={speed}kmです。", 10)
+    if kind == "circle":
+        r = rng.randint(2, 10)
+        ans = fmt_number(round(2 * 3.14 * r, 2))
+        question = Question(qid, "算数", grade, "word_problem",
+                            f"半径{r}cmの丸い池のまわりの長さは何cmですか？（円周率は3.14）",
+                            ans, f"円周=直径×3.14={r*2}×3.14={ans}cmです。")
+        question.choices = pick_choices(rng, ans, [fmt_number(round(2 * 3.14 * r + d, 2)) for d in (3.14, -3.14, 6.28)])
+        return question
+    # proportion
+    count = rng.randint(3, 8)
+    price = rng.randint(80, 200)
+    total = count * price
+    target = rng.randint(count + 2, count + 8)
+    return q(f"ノート {count}さつで {total}円です。同じノート {target}さつでは何円ですか？",
+             price * target, f"1さつ {total}÷{count}={price}円、{price}×{target}={price*target}円です。", 40)
+
+
 GENERATORS: dict = {
     "calc_add": gen_calc_add, "calc_sub": gen_calc_sub, "compare": gen_compare,
     "make_ten": gen_make_ten, "count_shapes": gen_count_shapes,
@@ -291,27 +519,36 @@ GENERATORS: dict = {
     "angle": gen_angle, "fraction_muldiv": gen_fraction_muldiv, "decimal_muldiv": gen_decimal_muldiv,
     "volume": gen_volume, "average": gen_average, "percent": gen_percent,
     "proportion": gen_proportion, "circle_length": gen_circle_length, "circle_area": gen_circle_area,
+    "word_problem": gen_word_problem,
 }
 
 
+# 各学年とも、やさしい基礎→応用の順に並べる（自動履修で前半に出やすい）
 MATH_TOPICS: dict = {
-    1: [("calc_add", "たし算（10以内）"), ("calc_sub", "ひき算（10以内）"),
-        ("compare", "数の大小"), ("make_ten", "10をつくる"), ("count_shapes", "図形の数え上げ")],
+    1: [("make_ten", "10をつくる"), ("count_shapes", "図形の数え上げ"),
+        ("compare", "数の大小"), ("calc_add", "たし算（10以内）"),
+        ("calc_sub", "ひき算（10以内）"), ("word_problem", "文章題")],
     2: [("calc_add", "たし算（100以内）"), ("calc_sub", "ひき算（100以内）"),
+        ("clock", "時計の読み"), ("units", "長さ・重さ・時間の単位"),
         ("multiplication", "かけ算（九九）"), ("division", "わり算の基礎"),
-        ("units", "長さ・重さ・時間の単位"), ("clock", "時計の読み")],
+        ("word_problem", "文章題")],
     3: [("calc_add", "たし算"), ("calc_sub", "ひき算"), ("multiplication", "かけ算"),
-        ("division", "わり算"), ("fraction_basic", "分数の基礎"),
-        ("decimal_basic", "小数の基礎"), ("shape_perimeter", "図形のまわり"),
-        ("shape_area", "図形の面積"), ("units", "単位の変換")],
-    4: [("four_ops", "四則混合"), ("calc_add", "たし算"), ("calc_sub", "ひき算"),
-        ("fraction_basic", "分数のたし算・ひき算"), ("decimal_basic", "小数のたし算・ひき算"),
-        ("shape_area", "図形の面積"), ("angle", "角度"), ("proportion", "割合の基礎")],
-    5: [("four_ops", "四則混合"), ("fraction_muldiv", "分数のかけ算・わり算"),
-        ("decimal_muldiv", "小数のかけ算・わり算"), ("percent", "割合と百分率"),
-        ("volume", "体積"), ("average", "平均"), ("shape_area", "図形の面積")],
-    6: [("four_ops", "四則混合"), ("fraction_muldiv", "分数のかけ算・わり算"),
-        ("decimal_muldiv", "小数のかけ算・わり算"), ("percent", "割合の応用"),
-        ("proportion", "比例の考え方"), ("circle_length", "円周"), ("circle_area", "円の面積"),
-        ("average", "平均と統計")],
+        ("division", "わり算"), ("units", "単位の変換"),
+        ("shape_perimeter", "図形のまわり"), ("shape_area", "図形の面積"),
+        ("fraction_basic", "分数の基礎"), ("decimal_basic", "小数の基礎"),
+        ("word_problem", "文章題")],
+    4: [("calc_add", "たし算"), ("calc_sub", "ひき算"),
+        ("angle", "角度"), ("shape_area", "図形の面積"),
+        ("decimal_basic", "小数のたし算・ひき算"), ("fraction_basic", "分数のたし算・ひき算"),
+        ("proportion", "割合の基礎"), ("four_ops", "四則混合"),
+        ("word_problem", "文章題")],
+    5: [("decimal_muldiv", "小数のかけ算・わり算"), ("average", "平均"),
+        ("volume", "体積"), ("shape_area", "図形の面積"),
+        ("fraction_muldiv", "分数のかけ算・わり算"), ("percent", "割合と百分率"),
+        ("four_ops", "四則混合"), ("word_problem", "文章題")],
+    6: [("fraction_muldiv", "分数のかけ算・わり算"), ("decimal_muldiv", "小数のかけ算・わり算"),
+        ("average", "平均と統計"), ("proportion", "比例の考え方"),
+        ("percent", "割合の応用"), ("circle_length", "円周"),
+        ("circle_area", "円の面積"), ("four_ops", "四則混合"),
+        ("word_problem", "文章題")],
 }

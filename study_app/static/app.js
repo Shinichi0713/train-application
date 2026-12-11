@@ -11,7 +11,7 @@ import { createRoomScene } from './room3d.js?v=3d8';
     subject: 'math',
     topics: new Set(),
     count: 10,
-    difficulty: 'normal',
+    difficulty: 'auto',
     adaptive: false,
     quizId: null,
     questions: [],
@@ -19,8 +19,13 @@ import { createRoomScene } from './room3d.js?v=3d8';
     correct: 0,
     earnedTotal: 0,
     challenge: null,
+    stage: null,
     locked: false,
     view: 'drill',
+    test: null,
+    testGrade: 1,
+    testSubject: 'math',
+    testRun: null,
     farm: null,
     selectedCrop: 'cabbage',
     farmTimer: null,
@@ -105,6 +110,46 @@ import { createRoomScene } from './room3d.js?v=3d8';
     else if (meta.percent < 0) hint.classList.add('down');
   }
 
+  async function loadLearningStage() {
+    const hint = $('stage-hint');
+    if (!hint) return;
+    if (!state.account) {
+      hint.textContent = 'アカウントをえらぶと、成績に合わせて かんたん→むずかしい順に じどうで 進めます。';
+      hint.className = 'hint stage-hint';
+      state.stage = null;
+      return;
+    }
+    try {
+      const stage = await api(`/api/learning-stage?account_id=${state.account.id}&subject=${encodeURIComponent(state.subject)}&grade=${state.grade}`);
+      state.stage = stage;
+      renderStageHint();
+    } catch (error) {
+      hint.textContent = '学習コースを よみこめませんでした。';
+      hint.className = 'hint stage-hint';
+    }
+  }
+
+  function renderStageHint() {
+    const hint = $('stage-hint');
+    if (!hint || !state.stage) return;
+    const s = state.stage;
+    const subjectLabel = state.subject === 'japanese' ? '国語' : '算数';
+    const auto = state.difficulty === 'auto';
+    let text = `${subjectLabel} 小${s.grade} の いまのコース: ${s.label}（せいかい ${s.accuracy}% / ${s.total}問）`;
+    if (s.next_label && s.next_need) {
+      text += `。つぎは ${s.next_label}: ${s.next_need}`;
+    } else if (!s.next_label) {
+      text += '。さい高コースまで とうたつ！';
+    }
+    if (auto) {
+      text += '。おまかせでは、1回の中でも かんたん→むずかしい順に出題します。';
+    } else {
+      text += '。手動むずかしさでも、1回の中では かんたん→むずかしい順に出題します。';
+    }
+    hint.textContent = text;
+    hint.className = 'hint stage-hint stage-' + s.stage;
+  }
+
   function updateAccountAge(account) {
     const row = $('account-age-row');
     if (!row) return;
@@ -128,6 +173,7 @@ import { createRoomScene } from './room3d.js?v=3d8';
     updateBadge(updated);
     updateAccountAge(updated);
     updateChallengeHint();
+    loadLearningStage();
   }
 
   function renderAccounts() {
@@ -160,10 +206,15 @@ import { createRoomScene } from './room3d.js?v=3d8';
       state.accounts = await api('/api/accounts');
       syncAccount(updated);
       renderAccounts();
+      state.test = null;
+      state.testRun = null;
       localStorage.setItem('study_account_id', String(updated.id));
       await loadProgress();
       await loadAnalysis();
-      if (state.view === 'farm') await loadFarm();
+      if (state.view === 'farm') {
+        await loadFarm();
+        await loadTests();
+      }
     } catch (error) {
       alert(error.message);
     }
@@ -177,6 +228,7 @@ import { createRoomScene } from './room3d.js?v=3d8';
         state.grade = g.value;
         state.topics.clear();
         renderFilters();
+        loadLearningStage();
       }));
     });
 
@@ -187,6 +239,7 @@ import { createRoomScene } from './room3d.js?v=3d8';
         state.subject = s.key;
         state.topics.clear();
         renderFilters();
+        loadLearningStage();
       }, 'chip subject-tab'));
     });
 
@@ -212,8 +265,12 @@ import { createRoomScene } from './room3d.js?v=3d8';
         diff.appendChild(option);
       });
     }
+    if (![...diff.options].some((o) => o.value === state.difficulty)) {
+      state.difficulty = diff.options[0] ? diff.options[0].value : 'auto';
+    }
     diff.value = state.difficulty;
     updateChallengeHint();
+    renderStageHint();
   }
 
   async function api(path, options) {
@@ -250,6 +307,7 @@ import { createRoomScene } from './room3d.js?v=3d8';
       state.correct = 0;
       state.earnedTotal = 0;
       state.challenge = data.challenge || null;
+      state.stage = data.stage || state.stage;
       show('quiz');
       renderQuestion();
     } catch (error) {
@@ -371,6 +429,9 @@ import { createRoomScene } from './room3d.js?v=3d8';
       } else {
         resultChallenge.textContent = '年れいを 登録すると、チャレンジ倍率で ポイントが ふえます。';
         resultChallenge.className = 'challenge-result';
+      }
+      if (state.stage) {
+        resultChallenge.textContent += ` ／ コース: ${state.stage.label}`;
       }
 
       const review = $('review');
@@ -758,6 +819,7 @@ import { createRoomScene } from './room3d.js?v=3d8';
     if (view === 'farm') {
       farmGame.onEnter();
       loadFarm();
+      loadTests();
       state.farmTimer = setInterval(() => {
         if (state.view === 'farm') loadFarm(true);
       }, 3000);
@@ -894,6 +956,322 @@ import { createRoomScene } from './room3d.js?v=3d8';
     } catch (error) {
       alert(error.message);
       return null;
+    }
+  }
+
+  // ---------------- デイリーテスト ----------------
+  function testSubjectLabel(key) {
+    return key === 'japanese' ? '国語' : '算数';
+  }
+
+  function testRewardText(result) {
+    const items = (result.reward_items || [])
+      .map((item) => `${item.emoji}${item.name}×${item.amount}`)
+      .join(' ');
+    return `+${result.reward_points} pt${items ? ' ／ ' + items : ''}`;
+  }
+
+  function renderLeaderboard(leaderboard) {
+    const wrap = el('div', 'leaderboard');
+    (leaderboard || []).forEach((entry) => {
+      const row = el('div', 'leaderboard-row' + (entry.is_user ? ' me' : ''));
+      const rank = entry.rank === 1 ? '🥇' : entry.rank === 2 ? '🥈' : entry.rank === 3 ? '🥉' : `${entry.rank}位`;
+      row.appendChild(el('span', 'lb-rank', rank));
+      row.appendChild(el('span', 'lb-who', `${entry.emoji || ''} ${entry.name}`));
+      row.appendChild(el('span', 'lb-score', `${entry.score}/${entry.total}`));
+      row.appendChild(el('span', 'lb-time', `${entry.elapsed}秒`));
+      wrap.appendChild(row);
+    });
+    return wrap;
+  }
+
+  function renderTestRivals(context) {
+    const box = $('test-rivals');
+    if (!box) return;
+    box.innerHTML = '';
+    (context ? context.rivals : []).forEach((rival) => {
+      const card = el('div', 'rival-card');
+      card.appendChild(el('span', 'rival-emoji', rival.emoji));
+      const info = el('div', 'rival-info');
+      info.appendChild(el('div', 'rival-name', rival.name));
+      info.appendChild(el('div', 'rival-note', rival.note));
+      card.appendChild(info);
+      box.appendChild(card);
+    });
+  }
+
+  function renderTestRewards(context) {
+    const box = $('test-rewards');
+    if (!box) return;
+    box.innerHTML = '';
+    (context ? context.rewards : []).forEach((reward) => {
+      const row = el('div', 'test-reward-row');
+      const rank = reward.rank === 1 ? '🥇' : reward.rank === 2 ? '🥈' : reward.rank === 3 ? '🥉' : `${reward.rank}位`;
+      row.appendChild(el('span', 'test-reward-rank', rank));
+      const items = (reward.resources || []).map((item) => `${item.emoji}${item.name}×${item.amount}`).join(' ');
+      row.appendChild(el('span', 'test-reward-detail', `${reward.points}pt${items ? ' + ' + items : ''}`));
+      box.appendChild(row);
+    });
+  }
+
+  function renderTestPending(context) {
+    const box = $('test-pending');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!context || !context.pending.length) {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    box.appendChild(el('h2', '', '🎁 受け取れる報酬'));
+    box.appendChild(el('p', 'hint', '前の日のテスト結果です。ボタンでポイントとアイテムを受け取れます。'));
+    context.pending.forEach((result) => {
+      const card = el('div', 'test-result-card');
+      const top = el('div', 'test-result-top');
+      top.appendChild(el('b', '', `${result.test_date} 小${result.grade} ${result.subject_label}`));
+      top.appendChild(el('span', 'test-rank', `${result.rank}位 ／ ${result.score}/${result.total}問`));
+      card.appendChild(top);
+      card.appendChild(el('div', 'test-result-reward', testRewardText(result)));
+      const button = el('button', 'small-btn sub', '報酬を受け取る');
+      button.addEventListener('click', () => claimTestReward(result.id, button));
+      card.appendChild(button);
+      box.appendChild(card);
+    });
+  }
+
+  function renderTestHistory(context) {
+    const box = $('test-history');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!context || !context.history.length) {
+      box.textContent = 'まだ ありません。';
+      return;
+    }
+    context.history.slice(0, 5).forEach((result) => {
+      const row = el('div', 'test-history-row');
+      row.appendChild(el('span', '', `${result.test_date} 小${result.grade} ${result.subject_label}`));
+      row.appendChild(el('span', '', `${result.rank}位・${result.score}/${result.total}問`));
+      row.appendChild(el('span', 'test-history-reward', testRewardText(result)));
+      box.appendChild(row);
+    });
+  }
+
+  function renderTestTodayResult(result, context) {
+    const done = $('test-done');
+    done.innerHTML = '';
+    const card = el('div', 'test-result-card today');
+    card.appendChild(el('h2', '', 'きょうの結果はっぴょう！'));
+    const top = el('div', 'test-result-top');
+    top.appendChild(el('b', '', `小${result.grade} ${result.subject_label}`));
+    top.appendChild(el('span', 'test-rank', `${result.rank}位 ／ ${result.score}/${result.total}問`));
+    card.appendChild(top);
+    card.appendChild(el('div', 'test-result-reward', `報酬: ${testRewardText(result)}`));
+    card.appendChild(el('p', 'hint', `報酬は ${context ? context.tomorrow : 'あした'} から 受け取れます。`));
+    card.appendChild(renderLeaderboard(result.leaderboard));
+    done.appendChild(card);
+  }
+
+  function renderTestSetup() {
+    const grades = $('test-grades');
+    if (!grades) return;
+    grades.innerHTML = '';
+    [1, 2, 3, 4, 5, 6].forEach((grade) => {
+      grades.appendChild(makeChip(`小${grade}`, grade === state.testGrade, () => {
+        state.testGrade = grade;
+        renderTestSetup();
+      }));
+    });
+    const subjects = $('test-subjects');
+    subjects.innerHTML = '';
+    [['math', '算数'], ['japanese', '国語']].forEach(([key, label]) => {
+      subjects.appendChild(makeChip(label, key === state.testSubject, () => {
+        state.testSubject = key;
+        renderTestSetup();
+      }, 'chip subject-tab'));
+    });
+  }
+
+  function renderTestPanel() {
+    const context = state.test;
+    if (!$('daily-test')) return;
+    $('test-window').textContent = context ? `${context.date} 開催中（${context.window}）` : '';
+    renderTestRivals(context);
+    renderTestRewards(context);
+    renderTestPending(context);
+    renderTestHistory(context);
+    const setup = $('test-setup');
+    const play = $('test-play');
+    const done = $('test-done');
+    if (state.testRun) {
+      setup.classList.add('hidden');
+      done.classList.add('hidden');
+      play.classList.remove('hidden');
+      return;
+    }
+    play.classList.add('hidden');
+    if (context && context.today) {
+      setup.classList.add('hidden');
+      done.classList.remove('hidden');
+      renderTestTodayResult(context.today, context);
+    } else {
+      setup.classList.remove('hidden');
+      done.classList.add('hidden');
+      renderTestSetup();
+    }
+  }
+
+  async function loadTests() {
+    if (!state.account) return;
+    try {
+      state.test = await api(`/api/tests?account_id=${state.account.id}`);
+      renderTestPanel();
+    } catch (error) {
+      console.error(error);
+    }
+  }
+
+  async function startDailyTest() {
+    if (!state.account) return;
+    const button = $('test-start');
+    button.disabled = true;
+    try {
+      const data = await api('/api/tests/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          account_id: state.account.id,
+          grade: state.testGrade,
+          subject: state.testSubject,
+        }),
+      });
+      state.testRun = {
+        id: data.test_id, questions: data.questions, index: 0, correct: 0,
+        grade: data.grade, subject: data.subject, locked: false, lastResult: null,
+      };
+      $('test-setup').classList.add('hidden');
+      $('test-done').classList.add('hidden');
+      $('test-play').classList.remove('hidden');
+      renderTestQuestion();
+      $('daily-test').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function renderTestQuestion() {
+    const run = state.testRun;
+    if (!run) return;
+    const question = run.questions[run.index];
+    const total = run.questions.length;
+    run.locked = false;
+    $('test-progress-label').textContent = `${run.index + 1} / ${total} 問（小${run.grade} ${testSubjectLabel(run.subject)}）`;
+    $('test-progress-bar').style.width = `${(run.index / total) * 100}%`;
+    const passage = $('test-passage');
+    passage.textContent = question.passage || '';
+    passage.classList.toggle('hidden', !question.passage);
+    $('test-question').textContent = question.prompt;
+
+    const choices = $('test-choices');
+    const inputArea = $('test-input-area');
+    choices.innerHTML = '';
+    inputArea.classList.toggle('hidden', question.choices.length > 0);
+    choices.classList.toggle('hidden', question.choices.length === 0);
+    question.choices.forEach((choice) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'choice';
+      button.textContent = choice;
+      button.addEventListener('click', () => submitTestAnswer(choice));
+      choices.appendChild(button);
+    });
+
+    $('test-feedback').classList.add('hidden');
+    $('test-next').classList.add('hidden');
+    $('test-answer-input').value = '';
+    $('test-answer-input').focus();
+  }
+
+  async function submitTestAnswer(value) {
+    const run = state.testRun;
+    if (!run || run.locked) return;
+    run.locked = true;
+    document.querySelectorAll('#test-choices .choice').forEach((node) => { node.disabled = true; });
+    $('test-submit').disabled = true;
+    try {
+      const result = await api(`/api/tests/${run.id}/answer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question_id: run.questions[run.index].id, answer: value }),
+      });
+      if (result.correct) run.correct += 1;
+      const feedback = $('test-feedback');
+      feedback.className = 'feedback ' + (result.correct ? 'ok' : 'ng');
+      feedback.innerHTML = '';
+      feedback.appendChild(el('div', '', result.correct ? 'せいかい！ 🎉' : `おしい！ こたえは 「${result.correct_answer}」`));
+      feedback.appendChild(el('span', 'note', result.explanation));
+      feedback.classList.remove('hidden');
+
+      const next = $('test-next');
+      if (result.completed) {
+        run.lastResult = result;
+        next.textContent = '結果を見る ▶';
+      } else {
+        next.textContent = 'つぎへ ▶';
+      }
+      next.classList.remove('hidden');
+    } catch (error) {
+      alert(error.message);
+      run.locked = false;
+    } finally {
+      $('test-submit').disabled = false;
+    }
+  }
+
+  async function nextTestQuestion() {
+    const run = state.testRun;
+    if (!run) return;
+    if (run.index + 1 < run.questions.length) {
+      run.index += 1;
+      renderTestQuestion();
+      return;
+    }
+    if (run.lastResult) {
+      state.testRun = null;
+      await loadTests();
+      $('daily-test').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+
+  function quitTest() {
+    if (!state.testRun) return;
+    if (!confirm('テストを やめますか？ ここまでの こたえは テスト結果に なりません（学習履歴には 残ります）。')) return;
+    state.testRun = null;
+    $('test-play').classList.add('hidden');
+    renderTestPanel();
+  }
+
+  async function claimTestReward(resultId, button) {
+    if (button) button.disabled = true;
+    try {
+      const data = await api('/api/tests/claim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ account_id: state.account.id, result_id: resultId }),
+      });
+      syncAccount(data.account);
+      if (state.farm) {
+        state.farm.account = data.account;
+        state.farm.inventory = data.inventory;
+      }
+      const items = (data.reward_items || []).map((item) => `${item.emoji}${item.name}×${item.amount}`).join(' ');
+      showFarmMessage(`🎉 テスト報酬 +${data.reward.points} pt${items ? ' ／ ' + items : ''}`);
+      await loadTests();
+      await loadFarm(true);
+    } catch (error) {
+      if (button) button.disabled = false;
+      alert(error.message);
     }
   }
 
@@ -1681,7 +2059,11 @@ import { createRoomScene } from './room3d.js?v=3d8';
       renderAccounts();
       const remembered = Number(localStorage.getItem('study_account_id'));
       const target = state.accounts.find((item) => item.id === remembered) || state.accounts[0];
-      if (target) await selectAccount(target.id, { trusted: true });
+      if (target) {
+        await selectAccount(target.id, { trusted: true });
+      } else {
+        loadLearningStage();
+      }
     } catch (error) {
       alert('設定の読み込みに失敗しました: ' + error.message);
     }
@@ -1692,7 +2074,7 @@ import { createRoomScene } from './room3d.js?v=3d8';
   $('back').addEventListener('click', () => { show('setup'); loadProgress(); loadAnalysis(); });
   $('quit').addEventListener('click', () => { show('setup'); loadProgress(); loadAnalysis(); });
   $('count').addEventListener('change', (e) => { state.count = Number(e.target.value); });
-  $('difficulty').addEventListener('change', (e) => { state.difficulty = e.target.value; });
+  $('difficulty').addEventListener('change', (e) => { state.difficulty = e.target.value; renderStageHint(); });
   $('submit').addEventListener('click', () => submitAnswer($('answer-input').value));
   $('answer-input').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') submitAnswer($('answer-input').value);
@@ -1730,6 +2112,18 @@ import { createRoomScene } from './room3d.js?v=3d8';
   $('go-farm-room').addEventListener('click', () => setView('farm'));
   $('farm-refresh').addEventListener('click', () => loadFarm());
   $('game-fish').addEventListener('click', () => farmGame.fish());
+  $('game-test').addEventListener('click', () => {
+    setView('farm');
+    loadTests();
+    $('daily-test').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  $('test-start').addEventListener('click', startDailyTest);
+  $('test-quit').addEventListener('click', quitTest);
+  $('test-submit').addEventListener('click', () => submitTestAnswer($('test-answer-input').value));
+  $('test-answer-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') submitTestAnswer($('test-answer-input').value);
+  });
+  $('test-next').addEventListener('click', nextTestQuestion);
 
   const AREA_NAMES = {
     field: '🌾 畑エリア', pasture: '🐄 どうぶつの牧場', village: '🏠 働き手のむら',

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import random
 import secrets
 import sqlite3
@@ -195,6 +196,26 @@ class ProgressStore:
                     bond INTEGER NOT NULL DEFAULT 0,
                     appeared_on TEXT NOT NULL,
                     last_gift_at TEXT
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS test_results (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id INTEGER NOT NULL,
+                    test_date TEXT NOT NULL,
+                    grade INTEGER NOT NULL,
+                    subject TEXT NOT NULL,
+                    score INTEGER NOT NULL,
+                    total INTEGER NOT NULL,
+                    elapsed_seconds INTEGER NOT NULL DEFAULT 0,
+                    rank INTEGER NOT NULL,
+                    leaderboard TEXT NOT NULL DEFAULT '[]',
+                    reward_points INTEGER NOT NULL DEFAULT 0,
+                    reward_resources TEXT NOT NULL DEFAULT '{}',
+                    claimed INTEGER NOT NULL DEFAULT 0,
+                    claimed_at TEXT,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+                    UNIQUE(account_id, test_date)
                 )
             """)
 
@@ -388,6 +409,7 @@ class ProgressStore:
             conn.execute("DELETE FROM farm_tools WHERE account_id = ?", (account_id,))
             conn.execute("DELETE FROM farm_skills WHERE account_id = ?", (account_id,))
             conn.execute("DELETE FROM farm_state WHERE account_id = ?", (account_id,))
+            conn.execute("DELETE FROM test_results WHERE account_id = ?", (account_id,))
             conn.execute("DELETE FROM accounts WHERE id = ?", (account_id,))
 
     # ---------------- 記録・ポイント ----------------
@@ -417,6 +439,130 @@ class ProgressStore:
                 "UPDATE accounts SET streak = ?, best_streak = MAX(best_streak, ?) WHERE id = ?",
                 (streak, streak, account_id),
             )
+
+    # ---------------- デイリーテスト ----------------
+    def _test_result_dict(self, row) -> Dict[str, Any]:
+        try:
+            leaderboard = json.loads(row["leaderboard"] or "[]")
+        except (ValueError, TypeError):
+            leaderboard = []
+        try:
+            resources = json.loads(row["reward_resources"] or "{}")
+        except (ValueError, TypeError):
+            resources = {}
+        return {
+            "id": row["id"],
+            "account_id": row["account_id"],
+            "test_date": row["test_date"],
+            "grade": row["grade"],
+            "subject": row["subject"],
+            "score": row["score"],
+            "total": row["total"],
+            "elapsed_seconds": row["elapsed_seconds"],
+            "rank": row["rank"],
+            "leaderboard": leaderboard,
+            "reward_points": row["reward_points"],
+            "reward_resources": resources,
+            "claimed": bool(row["claimed"]),
+            "claimed_at": row["claimed_at"],
+            "created_at": row["created_at"],
+        }
+
+    def get_test_result(self, account_id: int, test_date: str) -> Optional[Dict[str, Any]]:
+        with self.lock, self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM test_results WHERE account_id = ? AND test_date = ?",
+                (account_id, test_date),
+            ).fetchone()
+        return self._test_result_dict(row) if row else None
+
+    def save_test_result(self, account_id: int, test_date: str, grade: int, subject: str,
+                         score: int, total: int, elapsed_seconds: int, rank: int,
+                         leaderboard: List[dict], reward_points: int,
+                         reward_resources: Dict[str, int]) -> Dict[str, Any]:
+        with self.lock, self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.execute(
+                "INSERT INTO test_results (account_id, test_date, grade, subject, score, total, "
+                "elapsed_seconds, rank, leaderboard, reward_points, reward_resources) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    account_id, test_date, grade, subject, score, total, elapsed_seconds, rank,
+                    json.dumps(leaderboard, ensure_ascii=False), reward_points,
+                    json.dumps(reward_resources, ensure_ascii=False),
+                ),
+            )
+            row = conn.execute("SELECT * FROM test_results WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        return self._test_result_dict(row)
+
+    def test_context(self, account_id: int, today: str) -> Dict[str, Any]:
+        with self.lock, self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            today_row = conn.execute(
+                "SELECT * FROM test_results WHERE account_id = ? AND test_date = ?",
+                (account_id, today),
+            ).fetchone()
+            pending_rows = conn.execute(
+                "SELECT * FROM test_results WHERE account_id = ? AND test_date < ? AND claimed = 0 "
+                "ORDER BY test_date DESC",
+                (account_id, today),
+            ).fetchall()
+            history_rows = conn.execute(
+                "SELECT * FROM test_results WHERE account_id = ? AND test_date < ? AND claimed = 1 "
+                "ORDER BY test_date DESC LIMIT 10",
+                (account_id, today),
+            ).fetchall()
+        return {
+            "today": self._test_result_dict(today_row) if today_row else None,
+            "pending": [self._test_result_dict(row) for row in pending_rows],
+            "history": [self._test_result_dict(row) for row in history_rows],
+        }
+
+    def claim_test_reward(self, account_id: int, result_id: int, today: str) -> Dict[str, Any]:
+        with self.lock, self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM test_results WHERE id = ? AND account_id = ?",
+                (result_id, account_id),
+            ).fetchone()
+            if not row:
+                raise LookupError("テスト結果が見つかりません")
+            if (row["test_date"] or "") >= today:
+                raise ValueError("テストの報酬は 翌日から 受け取れます")
+            if row["claimed"]:
+                raise ValueError("このテスト報酬は もう受け取りました")
+            points = int(row["reward_points"] or 0)
+            try:
+                resources = json.loads(row["reward_resources"] or "{}")
+            except (ValueError, TypeError):
+                resources = {}
+            if points:
+                conn.execute(
+                    "INSERT INTO point_events (account_id, reason, amount) VALUES (?, 'デイリーテスト報酬', ?)",
+                    (account_id, points),
+                )
+                conn.execute(
+                    "UPDATE accounts SET total_points = total_points + ?, wallet = wallet + ? WHERE id = ?",
+                    (points, points, account_id),
+                )
+            for resource, amount in resources.items():
+                amount = int(amount or 0)
+                if amount:
+                    self._add_resource(conn, account_id, resource, amount)
+            conn.execute(
+                "UPDATE test_results SET claimed = 1, claimed_at = ? WHERE id = ?",
+                (datetime.now().isoformat(timespec="seconds"), result_id),
+            )
+            account_row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
+            inventory = self._inventory(conn, account_id)
+            row = conn.execute("SELECT * FROM test_results WHERE id = ?", (result_id,)).fetchone()
+        return {
+            "account": self._account_dict(account_row),
+            "inventory": inventory,
+            "result": self._test_result_dict(row),
+            "reward": {"points": points, "resources": resources},
+        }
 
     def summary(self, account_id: Optional[int] = None, limit: int = 8) -> Dict[str, Any]:
         where = " WHERE account_id = ?" if account_id is not None else ""
@@ -518,6 +664,51 @@ class ProgressStore:
                 "total": total, "correct": correct, "accuracy": accuracy,
             })
         return items
+
+    def learning_stage(self, account_id: int, subject: str, grade: int) -> Dict[str, Any]:
+        """同じ学年・教科の中で、成績に合わせた学習段階を返す。"""
+        with self.lock, self._connect() as conn:
+            total, correct = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(correct), 0) FROM answers "
+                "WHERE account_id = ? AND subject = ? AND grade = ?",
+                (account_id, subject, grade),
+            ).fetchone()
+        total = int(total or 0)
+        correct = int(correct or 0)
+        accuracy = round(correct / total * 100, 1) if total else 0.0
+
+        # 成績で自動ステージアップ（同じ学年の中で易しい→むずかしい）
+        if total < 10 or accuracy < 60:
+            stage = 1
+            label = "はじめコース"
+            difficulty = "easy"
+            next_label = "れんしゅうコース"
+            next_need = "10問うけて、せいかい 60% 以上" if total < 10 else "せいかい 60% 以上"
+        elif total < 30 or accuracy < 80:
+            stage = 2
+            label = "れんしゅうコース"
+            difficulty = "normal"
+            next_label = "チャレンジコース"
+            next_need = "30問うけて、せいかい 80% 以上" if total < 30 else "せいかい 80% 以上"
+        else:
+            stage = 3
+            label = "チャレンジコース"
+            difficulty = "hard"
+            next_label = None
+            next_need = None
+
+        return {
+            "stage": stage,
+            "label": label,
+            "difficulty": difficulty,
+            "subject": subject,
+            "grade": grade,
+            "total": total,
+            "correct": correct,
+            "accuracy": accuracy,
+            "next_label": next_label,
+            "next_need": next_need,
+        }
 
     def analysis(self, account_id: int) -> Dict[str, Any]:
         account = self.get_account(account_id)

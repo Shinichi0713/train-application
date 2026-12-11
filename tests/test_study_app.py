@@ -5,6 +5,7 @@ import os
 import random
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 
 from study_app.config import load_kanji
 from study_app.generator.base import answers_match
@@ -95,6 +96,37 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store.get_account(account["id"])["age"], 11)
         cleared = self.store.set_account_age(account["id"], None)
         self.assertIsNone(cleared["age"])
+
+    def test_daily_test_result_and_claim(self):
+        account = self.store.create_account("テスト記録", "1234")
+        aid = account["id"]
+        leaderboard = [
+            {"key": "haruto", "name": "はると", "rank": 1, "score": 9, "total": 10, "elapsed": 90, "is_user": False},
+            {"key": "you", "name": "テスト記録", "rank": 2, "score": 8, "total": 10, "elapsed": 120, "is_user": True},
+        ]
+        result = self.store.save_test_result(
+            aid, "2026-12-05", 3, "math", 8, 10, 120, 2, leaderboard, 100, {"iron": 2}
+        )
+        self.assertEqual(result["rank"], 2)
+        self.assertEqual(result["reward_resources"], {"iron": 2})
+        self.assertEqual(len(result["leaderboard"]), 2)
+
+        context = self.store.test_context(aid, "2026-12-06")
+        self.assertEqual(len(context["pending"]), 1)
+        self.assertEqual(context["history"], [])
+
+        with self.assertRaises(ValueError):
+            self.store.claim_test_reward(aid, result["id"], "2026-12-05")
+
+        before = self.store.get_account(aid)["total_points"]
+        claimed = self.store.claim_test_reward(aid, result["id"], "2026-12-06")
+        self.assertEqual(claimed["account"]["total_points"], before + 100)
+        self.assertGreaterEqual(claimed["inventory"]["iron"], 2)
+        self.assertTrue(claimed["result"]["claimed"])
+
+        with self.assertRaises(ValueError):
+            self.store.claim_test_reward(aid, result["id"], "2026-12-06")
+        self.assertEqual(len(self.store.test_context(aid, "2026-12-06")["history"]), 1)
 
     def test_migration_from_old_schema(self):
         import sqlite3
@@ -1017,6 +1049,69 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(updated["age"], 10)
         cleared = self.main.set_account_age(account["id"], AccountAgeRequest(age=None))
         self.assertIsNone(cleared["age"])
+
+    def test_daily_test_flow(self):
+        from fastapi import HTTPException
+        from study_app.models import DailyTestAnswerRequest, DailyTestStartRequest
+
+        account = self._new_account("デイリーテスト")
+        aid = account["id"]
+        started = self.main.start_daily_test(DailyTestStartRequest(account_id=aid, grade=3, subject="math"))
+        self.assertEqual(started["total"], 10)
+        self.assertEqual(len(started["rivals"]), 5)
+        self.assertEqual(started["subject_label"], "算数")
+
+        test = self.main._get_daily_test(started["test_id"])
+        result = None
+        for question_id in test["order"]:
+            question = test["questions"][question_id]
+            result = self.main.answer_daily_test(
+                started["test_id"], DailyTestAnswerRequest(question_id=question_id, answer=question.answer)
+            )
+        self.assertTrue(result["completed"])
+        self.assertEqual(result["score"], 10)
+        self.assertGreaterEqual(result["rank"], 1)
+        self.assertLessEqual(result["rank"], 6)
+        self.assertEqual(len(result["leaderboard"]), 6)
+        self.assertEqual(sum(1 for entry in result["leaderboard"] if entry["is_user"]), 1)
+        self.assertIn("reward", result)
+
+        context = self.main.get_daily_tests(aid)
+        self.assertFalse(context["can_take"])
+        self.assertIsNotNone(context["today"])
+        self.assertEqual(context["today"]["score"], 10)
+        self.assertFalse(context["today"]["can_claim"])
+
+        with self.assertRaises(HTTPException):
+            self.main.start_daily_test(DailyTestStartRequest(account_id=aid, grade=3, subject="japanese"))
+
+    def test_daily_test_reward_claim(self):
+        from fastapi import HTTPException
+        from study_app.models import DailyTestClaimRequest
+
+        account = self._new_account("テスト報酬")
+        aid = account["id"]
+        yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+        saved = self.main.store.save_test_result(
+            aid, yesterday, 4, "japanese", 7, 10, 140, 3,
+            [{"key": "you", "name": account["nickname"], "rank": 3, "score": 7, "total": 10,
+              "elapsed": 140, "is_user": True}],
+            70, {"wood": 5, "vegetable": 5},
+        )
+        context = self.main.get_daily_tests(aid)
+        pending = [item for item in context["pending"] if item["id"] == saved["id"]]
+        self.assertEqual(len(pending), 1)
+        self.assertTrue(pending[0]["can_claim"])
+
+        before = self.main.store.get_account(aid)["total_points"]
+        claimed = self.main.claim_daily_test(DailyTestClaimRequest(account_id=aid, result_id=saved["id"]))
+        self.assertEqual(claimed["account"]["total_points"], before + 70)
+        self.assertGreaterEqual(claimed["inventory"]["wood"], 5)
+        self.assertEqual(claimed["reward"]["points"], 70)
+        self.assertTrue(claimed["result"]["claimed"])
+
+        with self.assertRaises(HTTPException):
+            self.main.claim_daily_test(DailyTestClaimRequest(account_id=aid, result_id=saved["id"]))
 
     def test_quiz_answer_grows_subject_skill(self):
         from study_app.models import AnswerRequest, QuizRequest

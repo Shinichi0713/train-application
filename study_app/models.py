@@ -41,6 +41,22 @@ class AnswerRequest(BaseModel):
     answer: str = ""
 
 
+class DailyTestStartRequest(BaseModel):
+    account_id: int
+    grade: int = Field(default=1, ge=1, le=6)
+    subject: str = "math"
+
+
+class DailyTestAnswerRequest(BaseModel):
+    question_id: str
+    answer: str = ""
+
+
+class DailyTestClaimRequest(BaseModel):
+    account_id: int
+    result_id: int
+
+
 class QuizResponse(BaseModel):
     quiz_id: str
     grade: int
