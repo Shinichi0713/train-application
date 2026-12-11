@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>まなびサポート｜算数と国語の練習</title>
-  <link rel="stylesheet" href="/static/style.css?v=chal1">
+  <link rel="stylesheet" href="/static/style.css?v=test2">
 </head>
 <body>
   <header class="topbar">
@@ -83,6 +83,7 @@
           <select id="difficulty"></select>
         </label>
       </div>
+      <p id="stage-hint" class="hint stage-hint"></p>
 
       <div class="field">
         <label class="toggle-row">
@@ -172,6 +173,7 @@
           </div>
           <div class="game-top-actions">
             <button id="game-fish" class="game-icon-btn" title="川や湖のほとりで釣りをする（水辺で 🎣 を押す）">🎣</button>
+            <button id="game-test" class="game-icon-btn" title="きょうのテストに挑戦する">🏆</button>
             <button id="go-study-room" class="game-icon-btn" title="学習部屋へ行って勉強する">📚</button>
             <button id="farm-refresh" class="game-icon-btn" title="更新">🔄</button>
           </div>
@@ -202,6 +204,57 @@
         <div class="game-footer">
           <div id="farm-message" class="farm-message hidden"></div>
           <span class="game-tip">キャラクターに 近づくと 話しかけてくれます。キラキラや ハートに 注目！</span>
+        </div>
+      </div>
+
+      <div id="daily-test" class="card test-panel">
+        <div class="section-head">
+          <h1>🏆 きょうのテスト</h1>
+          <span id="test-window" class="hint"></span>
+        </div>
+        <p class="hint">ゲーム内の日付ごとに1回。AIライバル5人と順位を競い、翌日から報酬を受け取れます。報酬はポイントと農場アイテムです。</p>
+        <div class="test-top">
+          <div>
+            <h2>ライバル</h2>
+            <div id="test-rivals" class="test-rivals"></div>
+          </div>
+          <div>
+            <h2>順位報酬</h2>
+            <div id="test-rewards" class="test-rewards"></div>
+          </div>
+        </div>
+        <div id="test-pending" class="test-pending hidden"></div>
+
+        <div id="test-setup">
+          <h2>学年と教科をえらぶ</h2>
+          <div class="test-picker">
+            <div><span class="hint">学年</span><div id="test-grades" class="chips"></div></div>
+            <div><span class="hint">教科</span><div id="test-subjects" class="chips"></div></div>
+          </div>
+          <button id="test-start" class="big-btn">テストをはじめる ▶</button>
+        </div>
+
+        <div id="test-play" class="hidden">
+          <div class="quiz-head">
+            <span id="test-progress-label" class="badge"></span>
+            <button id="test-quit" class="link-btn">やめる</button>
+          </div>
+          <div class="progress"><div id="test-progress-bar"></div></div>
+          <div id="test-passage" class="passage hidden"></div>
+          <h2 id="test-question" class="question"></h2>
+          <div id="test-choices" class="choices"></div>
+          <div id="test-input-area" class="input-area hidden">
+            <input id="test-answer-input" type="text" inputmode="text" placeholder="こたえを いれてね" autocomplete="off">
+            <button id="test-submit" class="big-btn small">こたえる</button>
+          </div>
+          <div id="test-feedback" class="feedback hidden"></div>
+          <button id="test-next" class="big-btn hidden">つぎへ ▶</button>
+        </div>
+
+        <div id="test-done" class="hidden"></div>
+        <div id="test-history-wrap">
+          <h2>これまでのテスト</h2>
+          <div id="test-history" class="test-history"></div>
         </div>
       </div>
 
@@ -388,6 +441,6 @@
   <script type="importmap">
     { "imports": { "three": "/static/vendor/three.module.js?v=3d8" } }
   </script>
-  <script type="module" src="/static/app.js?v=chal1"></script>
+  <script type="module" src="/static/app.js?v=test2"></script>
 </body>
 </html>

@@ -200,6 +200,10 @@ footer a { color: var(--blue); }
 .challenge-hint { font-weight: bold; }
 .challenge-hint.up { color: #d9791e; }
 .challenge-hint.down { color: #5c7da3; }
+.stage-hint { font-weight: bold; color: #3c7a57; margin-top: 4px; }
+.stage-hint.stage-1 { color: #4a9fe0; }
+.stage-hint.stage-2 { color: #3c9a5e; }
+.stage-hint.stage-3 { color: #d9791e; }
 .earned { text-align: center; font-size: 20px; font-weight: 800; color: #e08a1e; }
 .challenge-result { text-align: center; font-size: 14px; font-weight: bold; color: #8a8a8a; margin: 4px 0 0; }
 .challenge-result.up { color: #d9791e; }
@@ -744,6 +748,76 @@ footer a { color: var(--blue); }
   background: rgba(255,248,230,.94);
 }
 
+/* ---------- デイリーテスト ---------- */
+.test-panel {
+  background: linear-gradient(160deg, #fffdf4 0%, #fff 45%, #f4fbff 100%);
+  border-color: #e7d9a8;
+}
+.test-top {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 18px; margin: 14px 0 18px;
+}
+.test-rivals { display: grid; gap: 8px; }
+.rival-card {
+  display: flex; align-items: center; gap: 10px;
+  border: 2px solid var(--line); border-radius: 12px;
+  background: white; padding: 8px 12px;
+}
+.rival-emoji { font-size: 26px; line-height: 1; }
+.rival-name { font-weight: 800; font-size: 15px; }
+.rival-note { font-size: 12px; color: #8a8a8a; }
+
+.test-rewards { display: grid; gap: 6px; }
+.test-reward-row {
+  display: flex; align-items: center; gap: 10px;
+  border-bottom: 1px dashed var(--line); padding: 5px 0; font-size: 14px;
+}
+.test-reward-rank { min-width: 42px; font-weight: 800; }
+.test-reward-detail { color: #5f7a68; font-weight: 700; }
+
+.test-pending {
+  border: 2px solid #ffd76a; background: #fffbe8;
+  border-radius: 16px; padding: 14px 16px; margin-bottom: 18px;
+}
+.test-pending h2 { color: #8a5b12; }
+.test-pending .test-result-card { background: white; }
+
+.test-picker { display: flex; gap: 24px; flex-wrap: wrap; margin: 8px 0 16px; }
+.test-picker .hint { margin: 0 0 6px; display: block; }
+.test-panel .big-btn { margin-top: 12px; }
+.test-panel .big-btn.small { width: auto; padding: 12px 24px; }
+
+.test-result-card {
+  border: 2px solid var(--line); border-radius: 14px;
+  background: white; padding: 14px; margin-top: 12px;
+}
+.test-result-card.today { border-color: #ffd76a; background: #fffdf5; }
+.test-result-top {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: 10px; flex-wrap: wrap; margin-bottom: 6px;
+}
+.test-rank { font-weight: 800; color: #d9791e; }
+.test-result-reward { font-size: 14px; font-weight: 700; color: #3c9a5e; margin-bottom: 8px; }
+
+.leaderboard { display: grid; gap: 6px; margin-top: 10px; }
+.leaderboard-row {
+  display: grid; grid-template-columns: 48px 1fr auto auto; gap: 10px; align-items: center;
+  border: 2px solid var(--line); border-radius: 10px; padding: 6px 12px;
+  background: white; font-size: 14px;
+}
+.leaderboard-row.me { border-color: var(--blue); background: #eef7ff; font-weight: 800; }
+.lb-rank { font-weight: 800; }
+.lb-who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lb-score { font-weight: 800; color: var(--blue); }
+.lb-time { font-size: 12px; color: #8a8a8a; }
+
+.test-history { display: grid; gap: 6px; }
+.test-history-row {
+  display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: center;
+  border-bottom: 1px dashed var(--line); padding: 6px 0; font-size: 14px;
+}
+.test-history-reward { color: #3c9a5e; font-weight: 700; }
+
 @media (max-width: 760px) {
   .game-body { flex-direction: column; }
   .game-side { width: 100%; flex: auto; flex-direction: row; flex-wrap: wrap; align-items: center; }
@@ -772,4 +846,10 @@ footer a { color: var(--blue); }
   .topbar .logo { font-size: 23px; }
   .game-hud { width: 100%; justify-content: flex-start; }
   .hud-chip { font-size: 11px; padding: 5px 9px; }
+  .test-top { grid-template-columns: 1fr; gap: 12px; }
+  .test-picker { gap: 14px; }
+  .leaderboard-row { grid-template-columns: 40px 1fr auto; }
+  .leaderboard-row .lb-time { display: none; }
+  .test-history-row { grid-template-columns: 1fr auto; }
+  .test-history-row .test-history-reward { grid-column: 1 / -1; }
 }
