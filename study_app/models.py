@@ -197,3 +197,16 @@ class AnswerResponse(BaseModel):
     total: int
     earned: int
     account: dict
+
+class CityUnlockAreaRequest(BaseModel):
+    account_id: int
+    area_key: str = Field(..., min_length=1)
+
+class CityBuildRequest(BaseModel):
+    account_id: int
+    parcel_id: str = Field(..., min_length=1)
+    building_key: str = Field(..., min_length=1)
+
+class CityDemolishRequest(BaseModel):
+    account_id: int
+    parcel_id: str = Field(..., min_length=1)

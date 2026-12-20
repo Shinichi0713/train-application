@@ -21,6 +21,7 @@ CROPS: Dict[str, Dict[str, Any]] = {
 }
 
 # どうぶつ: 購入はポイント(wallet)。畑の収穫物を与えると満腹度が上がり、一定以上で食料を生産する
+# encounter_only: true の どうぶつは お店では 買えず、牧場で 出会って 仲良くなると 仲間になる
 ANIMALS: Dict[str, Dict[str, Any]] = {
     "chicken": {"name": "にわとり", "emoji": "🐔", "cost": 80,
                 "product": "たまご", "product_emoji": "🥚", "yield": 10, "resource": "egg",
@@ -34,7 +35,16 @@ ANIMALS: Dict[str, Dict[str, Any]] = {
             "product": "ミルク", "product_emoji": "🥛", "yield": 35, "resource": "milk",
             "fullness_need": 80, "favorite_food": ["vegetable", "fruit", "fish"],
             "favorite_gift": "milky_pudding"},
+    "yellow_bird": {"name": "??????", "emoji": "??", "cost": 0,
+                "product": "??????", "product_emoji": "??", "yield": 22, "resource": "feather",
+                "fullness_need": 70, "favorite_food": ["fruit", "vegetable", "carrot"],
+                "favorite_gift": "fruit_salad",
+                "encounter_only": True, "visitor_weight": 2,
+                "description": "????????????????????????????????????????"},
 }
+# ?????????????
+ALL_ANIMALS = dict(ANIMALS)
+ALL_ANIMALS["chocobo"] = ALL_ANIMALS["yellow_bird"]
 
 ANIMAL_PERSONALITIES: Dict[str, Dict[str, Any]] = {
     "genki": {"name": "元気", "emoji": "✨", "description": "いつも 元気いっぱい。ときどき おまけを くれる"},
@@ -375,6 +385,8 @@ RESOURCE_META: Dict[str, Dict[str, Any]] = {
     "egg": {"name": "たまご", "emoji": "🥚", "category": "food", "feed_value": 1, "eat_value": 15, "gift_value": 2},
     "milk": {"name": "ミルク", "emoji": "🥛", "category": "food", "feed_value": 1, "eat_value": 14, "gift_value": 2},
     "carrot": {"name": "にんじん", "emoji": "🥕", "category": "food", "feed_value": 2, "eat_value": 8, "gift_value": 2},
+    "gysahl": {"name": "ギサールの野菜", "emoji": "🌿", "category": "food", "feed_value": 2, "eat_value": 10, "gift_value": 3},
+    "feather": {"name": "??????", "emoji": "??", "category": "material", "feed_value": 0, "eat_value": 0, "gift_value": 4},
     "feed": {"name": "飼料", "emoji": "🌾", "category": "food", "feed_value": 0, "eat_value": 4, "gift_value": 1},
     "fish": {"name": "さかな", "emoji": "🐟", "category": "food", "feed_value": 3, "eat_value": 18, "gift_value": 3},
     "big_fish": {"name": "おおさかな", "emoji": "🐠", "category": "food", "feed_value": 5, "eat_value": 28, "gift_value": 5},
@@ -512,12 +524,21 @@ def roll_visitor(account_id: int, weather_key: str, existing_nicknames: Optional
     """その日に 牧場へ 遊びに来る どうぶつを決める。"""
     date_str = date_str or datetime.now().strftime("%Y-%m-%d")
     rng = random.Random(f"visitor:{account_id}:{date_str}:{weather_key}")
-    animal_key = rng.choice(list(ANIMALS.keys()))
+    keys = list(ANIMALS.keys())
+    weights = [max(0, int(ANIMALS[k].get("visitor_weight", 10))) for k in keys]
+    animal_key = rng.choices(keys, weights=weights, k=1)[0]
     animal = ANIMALS[animal_key]
-    greeting = rng.choice([
-        "ひょっこり あそびに 来たよ！", "いい においが したから 来てみた✨",
-        "きょうは 牧場で あそびたいな", "あなたに 会いに 来たよ💛",
-    ])
+    if animal_key in ("yellow_bird", "chocobo"):
+        greeting = rng.choice([
+            "????? ??????????? ??????",
+            "???? ???? ??? ????? ?????????",
+            "????? ??? ???? ????????? ?????",
+        ])
+    else:
+        greeting = rng.choice([
+            "ひょっこり あそびに 来たよ！", "いい においが したから 来てみた✨",
+            "きょうは 牧場で あそびたいな", "あなたに 会いに 来たよ💛",
+        ])
     return {
         "animal": animal_key,
         "nickname": pick_nickname(rng, existing_nicknames),
@@ -535,7 +556,7 @@ PLOT_EXPANSION_COST = 150
 def catalog() -> Dict[str, Any]:
     return {
         "crops": [{"key": key, **value} for key, value in CROPS.items()],
-        "animals": [{"key": key, **value} for key, value in ANIMALS.items()],
+        "animals": [{"key": key, **value} for key, value in ANIMALS.items() if not value.get("encounter_only")],
         "buildings": [{"key": key, **value} for key, value in BUILDINGS.items()],
         "tools": [{"key": key, **value} for key, value in TOOLS.items()],
         "tool_blueprints": [{"key": key, **value} for key, value in TOOL_BLUEPRINTS.items()],
@@ -588,3 +609,200 @@ def growth_info(started_iso: str, grow_seconds: int) -> Dict[str, Any]:
 
 def farm_level(exp: int) -> int:
     return exp // 100 + 1
+
+
+# ---------------- シムシティ風: 区画・建設・エネルギー ----------------
+# マップ（隣接マップを含む）。unlock_cost はポイント（学習でのみ獲得）
+MAP_AREAS: Dict[str, Dict[str, Any]] = {
+    "main": {"name": "本村", "description": "最初の牧場エリア", "unlock_cost": 0, "unlocked_default": True},
+    "riverside": {"name": "川上エリア", "description": "川沿いの新しい区画。水力発電に向く", "unlock_cost": 500, "unlocked_default": False,
+                  "requires": {"village_rank": 2}},
+}
+
+# 区画（パーセル）
+PARCELS: Dict[str, Dict[str, Any]] = {
+    "m1": {"area": "main", "name": "本村A-1", "terrain": "plain", "tags": ["housing", "farming"]},
+    "m2": {"area": "main", "name": "本村A-2", "terrain": "plain", "tags": ["housing", "farming"]},
+    "m3": {"area": "main", "name": "本村A-3", "terrain": "plain", "tags": ["farming"]},
+    "m4": {"area": "main", "name": "本村B-1", "terrain": "hill", "tags": ["wind", "housing"]},
+    "m5": {"area": "main", "name": "本村B-2", "terrain": "hill", "tags": ["wind"]},
+    "m6": {"area": "main", "name": "本村B-3", "terrain": "plain", "tags": ["industry", "housing"]},
+    "r1": {"area": "riverside", "name": "川上C-1", "terrain": "river", "tags": ["water", "farming"]},
+    "r2": {"area": "riverside", "name": "川上C-2", "terrain": "river", "tags": ["water"]},
+    "r3": {"area": "riverside", "name": "川上C-3", "terrain": "plain", "tags": ["housing", "farming"]},
+    "r4": {"area": "riverside", "name": "川上D-1", "terrain": "plain", "tags": ["housing"]},
+}
+
+# 設置可能な建物（道具で建設）
+PLACEABLE_BUILDINGS: Dict[str, Dict[str, Any]] = {
+    "house": {
+        "name": "家", "emoji": "🏠", "category": "living",
+        "cost_points": 120, "cost_resources": {"wood": 10, "stone": 6},
+        "tool": "hammer", "build_seconds": 30,
+        "power": -1, "pollution": 0, "happiness": 3,
+        "housing": 2, "food_consumption": 1,
+        "description": "住人が住める家。幸福度と村の人口が上がる。",
+    },
+    "park": {
+        "name": "公園", "emoji": "🌳", "category": "living",
+        "cost_points": 80, "cost_resources": {"wood": 6, "stone": 2},
+        "tool": "hammer", "build_seconds": 20,
+        "power": 0, "pollution": 1, "happiness": 5,
+        "housing": 0,
+        "description": "みんなが安心して過ごせる公園。幸福度と環境が上がる。",
+    },
+    "farm_plot": {
+        "name": "コミュニティ畑", "emoji": "🥕", "category": "production",
+        "cost_points": 100, "cost_resources": {"wood": 8, "stone": 4},
+        "tool": "hammer", "build_seconds": 25,
+        "power": 0, "pollution": 0, "happiness": 1,
+        "food_production": 3,
+        "description": "区画の自給を支える畑。食料自給率が上がる。",
+    },
+    "workshop_k": {
+        "name": "小さな工房", "emoji": "🛠️", "category": "industry",
+        "cost_points": 180, "cost_resources": {"wood": 12, "stone": 10, "iron": 2},
+        "tool": "saw", "build_seconds": 40,
+        "power": -2, "pollution": -1, "happiness": 1,
+        "jobs": 2, "material_production": 2,
+        "description": "資材を加工する工房。電力が必要。",
+    },
+    "wind_turbine": {
+        "name": "風車発電", "emoji": "🌬️", "category": "energy",
+        "cost_points": 260, "cost_resources": {"wood": 10, "stone": 8, "iron": 4},
+        "tool": "wrench", "build_seconds": 45,
+        "power": 4, "pollution": 2, "happiness": 1,
+        "terrain_bonus": {"hill": 2},
+        "description": "風で発電するクリーンな設備。丘の区画で効果アップ。",
+    },
+    "diesel_generator": {
+        "name": "ディーゼル発電", "emoji": "⛽", "category": "energy",
+        "cost_points": 220, "cost_resources": {"stone": 8, "iron": 8, "coal": 6},
+        "tool": "wrench", "build_seconds": 40,
+        "power": 6, "pollution": -4, "happiness": -1,
+        "fuel_resource": "coal", "fuel_per_day": 1,
+        "description": "安定して強い発電。燃料(石炭)を使い、汚染が出る。",
+    },
+    "hydro_plant": {
+        "name": "水力発電", "emoji": "💧", "category": "energy",
+        "cost_points": 420, "cost_resources": {"wood": 10, "stone": 16, "iron": 10},
+        "tool": "wrench", "build_seconds": 60,
+        "power": 7, "pollution": 3, "happiness": 2,
+        "requires_terrain": "river",
+        "description": "川の力で発電するクリーンで安定した設備。川沿い区画のみ。",
+    },
+}
+
+
+def parcel_prosperity(parcel: Dict[str, Any], building: Optional[Dict[str, Any]],
+                      power_ok: bool, area_unlocked: bool) -> Dict[str, Any]:
+    """区画の繁栄スコアを計算する。"""
+    if not area_unlocked:
+        return {"score": 0, "state": "locked", "label": "未開放"}
+    if not building:
+        return {"score": 35, "state": "empty", "label": "空き"}
+
+    bdef = PLACEABLE_BUILDINGS.get(building.get("building_key"), {})
+    score = 50
+    score += int(bdef.get("happiness", 0)) * 4
+    score += 10 if power_ok else -20
+    score += int(bdef.get("pollution", 0)) * 3
+    terrain = parcel.get("terrain")
+    if bdef.get("requires_terrain") and bdef["requires_terrain"] != terrain:
+        score -= 30
+    if terrain in (bdef.get("terrain_bonus") or {}):
+        score += bdef["terrain_bonus"][terrain] * 5
+    if bdef.get("category") == "living" and terrain == "plain":
+        score += 5
+    if bdef.get("category") == "production" and terrain in ("plain", "river"):
+        score += 5
+
+    score = max(0, min(100, score))
+    if score >= 70:
+        state, label = "prosperous", "繁栄"
+    elif score >= 40:
+        state, label = "stable", "安定"
+    elif score >= 20:
+        state, label = "declining", "衰退"
+    else:
+        state, label = "abandoned", "荒廃"
+    return {"score": score, "state": state, "label": label}
+
+
+def compute_city_metrics(area_states: Dict[str, bool], placed: List[Dict[str, Any]],
+                         farm_state: Dict[str, Any], inventory: Dict[str, int]) -> Dict[str, Any]:
+    """村全体の指標を計算する。"""
+    power_supply = 0
+    power_demand = 0
+    pollution = 0
+    happiness = 50
+    food_production = 0
+    food_consumption = 0
+    housing = 0
+    jobs = 0
+    building_count = 0
+
+    for item in placed:
+        bdef = PLACEABLE_BUILDINGS.get(item.get("building_key"), {})
+        if not bdef:
+            continue
+        building_count += 1
+        p = int(bdef.get("power", 0))
+        if p > 0:
+            power_supply += p
+            parcel = PARCELS.get(item.get("parcel_id"), {})
+            bonus = (bdef.get("terrain_bonus") or {}).get(parcel.get("terrain"), 0)
+            power_supply += int(bonus)
+        else:
+            power_demand += abs(p)
+        pollution += int(bdef.get("pollution", 0))
+        happiness += int(bdef.get("happiness", 0)) * 2
+        food_production += int(bdef.get("food_production", 0))
+        food_consumption += int(bdef.get("food_consumption", 0))
+        housing += int(bdef.get("housing", 0))
+        jobs += int(bdef.get("jobs", 0))
+
+    food_consumption += 2
+    power_ok = power_supply >= power_demand
+    if not power_ok:
+        happiness -= (power_demand - power_supply) * 3
+
+    food_stock = sum(int(inventory.get(k, 0)) for k in ("vegetable", "fruit", "egg", "milk", "carrot", "fish"))
+    food_self_sufficiency = 100 if food_consumption == 0 else min(100, int(food_production / food_consumption * 100))
+    if food_stock <= 0:
+        food_self_sufficiency = min(food_self_sufficiency, 30)
+
+    clean_score = max(0, min(100, 60 + pollution * 5))
+    happiness = max(0, min(100, happiness))
+    stability = max(0, min(100, 40 + min(40, food_stock) + (10 if power_ok else -15) + min(20, building_count * 2)))
+    autonomy = int((food_self_sufficiency + happiness + clean_score + stability) / 4)
+
+    if autonomy >= 80:
+        village_rank = 5
+    elif autonomy >= 65:
+        village_rank = 4
+    elif autonomy >= 50:
+        village_rank = 3
+    elif autonomy >= 35:
+        village_rank = 2
+    else:
+        village_rank = 1
+
+    return {
+        "village_rank": village_rank,
+        "autonomy": autonomy,
+        "power_supply": power_supply,
+        "power_demand": power_demand,
+        "power_ok": power_ok,
+        "food_production": food_production,
+        "food_consumption": food_consumption,
+        "food_self_sufficiency": food_self_sufficiency,
+        "food_stock": food_stock,
+        "happiness": happiness,
+        "clean_score": clean_score,
+        "stability": stability,
+        "housing": housing,
+        "jobs": jobs,
+        "building_count": building_count,
+        "pollution": pollution,
+    }

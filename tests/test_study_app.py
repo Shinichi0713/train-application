@@ -956,6 +956,45 @@ class WeatherVisitorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.gift_animal(self.aid, animal["id"], "wood", 1)
 
+    def test_yellow_bird_is_rare_visitor_and_can_join_ranch(self):
+        from study_app import farm as farm_catalog
+        # ??????????????????????????????
+        self.assertIn("yellow_bird", farm_catalog.ANIMALS)
+        bird = farm_catalog.ANIMALS["yellow_bird"]
+        self.assertTrue(bird.get("encounter_only"))
+        self.assertLess(int(bird.get("visitor_weight", 10)), 10)
+        with self.assertRaises(ValueError):
+            self.store.buy_animal(self.aid, "yellow_bird")
+
+        # ??????????????????????????
+        found = None
+        for day in range(1, 120):
+            date = f"2026-01-{day % 28 + 1:02d}"
+            picked = farm_catalog.roll_visitor(self.aid, "sunny", set(), date)
+            if picked["animal"] == "yellow_bird":
+                found = picked
+                break
+        self.assertIsNotNone(found, "yellow_bird should appear occasionally")
+        self.assertEqual(found["favorite"], bird["favorite_gift"])
+
+        # ?????????????????????
+        conn = self._connect()
+        try:
+            conn.execute(
+                "INSERT INTO farm_visitors (account_id, animal, nickname, personality, favorite, greeting, bond, appeared_on, last_gift_at) "
+                "VALUES (?, 'yellow_bird', '??', 'genki', ?, '?????', 10, '2026-04-01', NULL)",
+                (self.aid, bird["favorite_gift"]),
+            )
+            visitor_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            conn.commit()
+        finally:
+            conn.close()
+
+        data = self.store.invite_visitor(self.aid, visitor_id)
+        self.assertTrue(any(a["key"] == "yellow_bird" and a["nickname"] == "??" for a in data["animals"]))
+        joined = [a for a in data["animals"] if a["key"] == "yellow_bird"][0]
+        self.assertEqual(joined["bond"], 10)
+        self.assertEqual(joined["product"], "??????")
 
 class ApiTests(unittest.TestCase):
     @classmethod

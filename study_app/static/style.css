@@ -853,3 +853,18 @@ footer a { color: var(--blue); }
   .test-history-row { grid-template-columns: 1fr auto; }
   .test-history-row .test-history-reward { grid-column: 1 / -1; }
 }
+
+/* city builder */
+.city-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 8px 0 12px; }
+.city-metric-card { text-align: center; }
+.city-metric-value { font-size: 1.3rem; font-weight: 700; margin: 4px 0; }
+.city-parcel-card.prosperous { border-color: #7ac27a; background: #f3fbf1; }
+.city-parcel-card.stable { border-color: #9dc7e8; background: #f5faff; }
+.city-parcel-card.declining { border-color: #e8b07a; background: #fff8f1; }
+.city-parcel-card.abandoned { border-color: #c98a8a; background: #fff5f5; }
+.parcel-state { font-size: 0.8rem; padding: 2px 8px; border-radius: 999px; background: #eee; }
+.parcel-state.prosperous { background: #dff3df; color: #2f7a2f; }
+.parcel-state.stable { background: #e3f1fb; color: #356a96; }
+.parcel-state.declining { background: #fdebd7; color: #b86a1b; }
+.parcel-state.abandoned { background: #f7dddd; color: #a33; }
+.parcel-state.empty { background: #f0f0f0; color: #666; }
