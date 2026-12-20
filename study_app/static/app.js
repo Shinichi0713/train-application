@@ -1,4 +1,4 @@
-import { createFarmGame } from './farm3d.js?v=3d9';
+import { createFarmGame } from './farm3d.js?v=3d13';
 import { createRoomScene } from './room3d.js?v=3d8';
 
 (() => {
@@ -1452,7 +1452,98 @@ import { createRoomScene } from './room3d.js?v=3d8';
     });
   }
 
+  function resourceName(data, key) {
+    const m = (data?.catalog?.resources || []).find((r) => r.key === key);
+    return m ? (m.emoji + m.name) : key;
+  }
+
+  function renderCity(data) {
+    const city = data.city;
+    if (!city) return;
+    const m = city.metrics || {};
+    const metrics = $('city-metrics');
+    if (metrics) {
+      metrics.innerHTML = '';
+      const items = [
+        { label: '????', value: `?${m.village_rank || 1}`, sub: `??? ${m.autonomy || 0}%` },
+        { label: '??', value: `${m.power_supply || 0}/${m.power_demand || 0}`, sub: m.power_ok ? '??OK' : '???' },
+        { label: '???', value: `${m.food_self_sufficiency || 0}%`, sub: `??${m.food_stock || 0}` },
+        { label: '???', value: `${m.happiness || 0}`, sub: `??${m.housing || 0}` },
+        { label: '????', value: `${m.clean_score || 0}`, sub: `??${Math.abs(m.pollution || 0)}` },
+        { label: '???', value: `${m.stability || 0}`, sub: `??${m.building_count || 0}` },
+      ];
+      items.forEach((it) => {
+        const card = el('div', 'farm-card city-metric-card');
+        card.innerHTML = `<div class="farm-card-title">${it.label}</div><div class="city-metric-value">${it.value}</div><div class="hint">${it.sub}</div>`;
+        metrics.appendChild(card);
+      });
+    }
+
+    const areas = $('city-areas');
+    if (areas) {
+      areas.innerHTML = '';
+      (city.areas || []).forEach((a) => {
+        const card = el('div', 'farm-card');
+        const status = a.unlocked ? '????' : `????${a.unlock_cost}pt?`;
+        card.innerHTML = `<div class="farm-card-title">${a.name}</div>
+          <div class="hint">${a.description || ''}</div>
+          <div class="hint">${status} / ?? ${a.parcel_count} / ?? ${a.flourishing_count} / ?? ${a.declining_count}</div>`;
+        if (!a.unlocked) {
+          const btn = el('button', 'small-btn');
+          btn.textContent = '????';
+          btn.addEventListener('click', () => farmPost('/api/farm/city/unlock-area', { account_id: state.account.id, area_key: a.key }));
+          card.appendChild(btn);
+        }
+        areas.appendChild(card);
+      });
+    }
+
+    const parcelSelect = $('city-parcel-select');
+    const buildingSelect = $('city-building-select');
+    if (parcelSelect) {
+      parcelSelect.innerHTML = '';
+      (city.parcels || []).forEach((p) => {
+        if (!p.unlocked) return;
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        const b = p.building ? ` [${p.building.name}]` : ' [??]';
+        opt.textContent = `${p.name} (${p.terrain})${b} - ${p.prosperity.label}`;
+        parcelSelect.appendChild(opt);
+      });
+    }
+    if (buildingSelect) {
+      buildingSelect.innerHTML = '';
+      (city.buildable || []).forEach((b) => {
+        const opt = document.createElement('option');
+        opt.value = b.key;
+        const costs = Object.entries(b.cost_resources || {}).map(([k,v]) => `${resourceName(data, k)}x${v}`).join(' ');
+        opt.textContent = `${b.emoji} ${b.name} (${b.cost_points}pt ${costs})`;
+        buildingSelect.appendChild(opt);
+      });
+    }
+
+    const info = $('city-build-info');
+    const sel = (city.buildable || []).find((b) => b.key === (buildingSelect ? buildingSelect.value : ''));
+    if (info) info.textContent = sel ? `${sel.description} / ????:${sel.tool || '??'} / ??:${sel.power > 0 ? '+' : ''}${sel.power}` : '';
+
+    const parcels = $('city-parcels');
+    if (parcels) {
+      parcels.innerHTML = '';
+      (city.parcels || []).forEach((p) => {
+        const card = el('div', 'farm-card city-parcel-card ' + (p.prosperity.state || ''));
+        const b = p.building;
+        const bText = b ? `${b.emoji} ${b.name}` : '???';
+        card.innerHTML = `<div class="farm-card-title">${p.name} <span class="parcel-state ${p.prosperity.state}">${p.prosperity.label}</span></div>
+          <div class="hint">??:${p.terrain} / ${bText}</div>
+          <div class="hint">${b ? b.description : '?????????'}</div>
+          <div class="hint">???:${p.prosperity.score}</div>`;
+        parcels.appendChild(card);
+      });
+    }
+  }
+
   function renderFarm(data) {
+    renderCity(data);
     if (!data) return;
     const farm = data.farm;
     const accountId = state.account.id;
@@ -1657,6 +1748,7 @@ import { createRoomScene } from './room3d.js?v=3d8';
       animals.appendChild(card);
     });
     data.catalog.animals.forEach((animal) => {
+      if (animal.encounter_only) return;
       const card = el('div', 'farm-card');
       card.appendChild(el('div', 'title', `${animal.emoji} ${animal.name}`));
       card.appendChild(el('div', 'desc',
@@ -1812,6 +1904,23 @@ import { createRoomScene } from './room3d.js?v=3d8';
         state.selectedGiftAmount = Number(amountSelect.value || 1);
         updateGiftInfo();
       };
+      const cityBuild = $('city-build-btn');
+      if (cityBuild) cityBuild.onclick = () => {
+        const parcel_id = $('city-parcel-select')?.value;
+        const building_key = $('city-building-select')?.value;
+        if (!parcel_id || !building_key) return;
+        farmPost('/api/farm/city/build', { account_id: accountId, parcel_id, building_key });
+      };
+      const cityDemolish = $('city-demolish-btn');
+      if (cityDemolish) cityDemolish.onclick = () => {
+        const parcel_id = $('city-parcel-select')?.value;
+        if (!parcel_id) return;
+        if (!confirm('????????????????')) return;
+        farmPost('/api/farm/city/demolish', { account_id: accountId, parcel_id });
+      };
+      const cityBuildingSelect = $('city-building-select');
+      if (cityBuildingSelect) cityBuildingSelect.onchange = () => { if (currentFarm) renderCity(currentFarm); };
+
       const send = $('gift-send-btn');
       if (send) {
         send.disabled = !state.selectedGiftWorker;

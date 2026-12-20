@@ -37,6 +37,19 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   };
   const WORKSHOP_SPOT = AREA_TARGETS.workshop;
   const BUILDING_SPOTS = [[860, 700], [1060, 760], [1260, 700], [1460, 760]];
+  // ??????: ???3D????
+  const PARCEL_SPOTS = {
+    m1: { x: 220, y: 330, label: '??A-1' },
+    m2: { x: 340, y: 330, label: '??A-2' },
+    m3: { x: 460, y: 330, label: '??A-3' },
+    m4: { x: 520, y: 220, label: '??B-1' },
+    m5: { x: 620, y: 180, label: '??B-2' },
+    m6: { x: 700, y: 320, label: '??B-3' },
+    r1: { x: 1120, y: 620, label: '??C-1' },
+    r2: { x: 1260, y: 560, label: '??C-2' },
+    r3: { x: 1400, y: 620, label: '??C-3' },
+    r4: { x: 1500, y: 700, label: '??D-1' },
+  };
   const HOUSES = [
     { key: 'home', name: 'わたしの おうち', x: 1390, y: 175, tone: 'home' },
     { key: 'taro', name: 'たろうさんの いえ', x: 1550, y: 175, tone: 'taro' },
@@ -267,13 +280,28 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
   }
   const grassPositions = [];
   const flowerPositions = [];
+  const streamPts = [
+    { x: 724, z: 680 }, { x: 800, z: 700 }, { x: 900, z: 738 }, { x: 1000, z: 778 }, { x: 1108, z: 810 },
+  ];
+  const nearStream = (x, z) => {
+    for (let j = 0; j < streamPts.length - 1; j++) {
+      const a = streamPts[j], b = streamPts[j + 1];
+      const dx = b.x - a.x, dz = b.z - a.z;
+      const len2 = dx * dx + dz * dz || 1;
+      const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / len2));
+      const cx = a.x + dx * t, cz = a.z + dz * t;
+      if (Math.hypot(x - cx, z - cz) < 28) return true;
+    }
+    return false;
+  };
   for (let i = 0; i < 900; i++) {
     const x = 24 + ((i * 233 + 47) % (WORLD.w - 48));
     const z = 24 + ((i * 181 + 83) % (WORLD.h - 48));
     const inMainLake = ((x - LAKE.x) / (LAKE.rx + 10)) ** 2 + ((z - LAKE.z) / (LAKE.rz + 10)) ** 2 < 1;
     const inForestLake = ((x - 575) / 80) ** 2 + ((z - 845) / 52) ** 2 < 1;
+    const inPond = ((x - 930) / 34) ** 2 + ((z - 455) / 20) ** 2 < 1;
     const inRiver = Math.abs(x - 712) < 56;
-    if (inMainLake || inForestLake || inRiver) continue;
+    if (inMainLake || inForestLake || inPond || inRiver || nearStream(x, z)) continue;
     grassPositions.push({ x, y: 1.6, z, r: (i % 7) * 0.5 });
     if (i % 3 === 0) flowerPositions.push({ x: x + 7, y: 2.2, z: z + 5, r: i, i });
   }
@@ -402,14 +430,16 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
 
   const lakeFish = [];
   [
-    { speed: 0.16, phase: 0.1, depth: 0.62, size: 1.2, color: 0xf2a65a },
-    { speed: -0.13, phase: 1.2, depth: 0.44, size: 0.9, color: 0x6fb7d9 },
-    { speed: 0.2, phase: 2.2, depth: 0.74, size: 1.35, color: 0xefc75e },
-    { speed: -0.18, phase: 3.1, depth: 0.52, size: 1.05, color: 0xf08a7e },
-    { speed: 0.11, phase: 4.0, depth: 0.33, size: 0.8, color: 0x8ed0c0 },
-    { speed: -0.15, phase: 4.9, depth: 0.68, size: 1.15, color: 0xdfaa55 },
-    { speed: 0.14, phase: 5.7, depth: 0.25, size: 0.75, color: 0x9bb9f2 },
-    { speed: -0.2, phase: 0.7, depth: 0.8, size: 1.1, color: 0xf3b779 },
+    { speed: 0.16, phase: 0.1, depth: 0.62, size: 1.25, color: 0xf2a65a },
+    { speed: -0.13, phase: 1.2, depth: 0.44, size: 1.0, color: 0x6fb7d9 },
+    { speed: 0.2, phase: 2.2, depth: 0.74, size: 1.4, color: 0xefc75e },
+    { speed: -0.18, phase: 3.1, depth: 0.52, size: 1.1, color: 0xf08a7e },
+    { speed: 0.11, phase: 4.0, depth: 0.33, size: 0.9, color: 0x8ed0c0 },
+    { speed: -0.15, phase: 4.9, depth: 0.68, size: 1.2, color: 0xdfaa55 },
+    { speed: 0.14, phase: 5.7, depth: 0.25, size: 0.85, color: 0x9bb9f2 },
+    { speed: -0.2, phase: 0.7, depth: 0.8, size: 1.15, color: 0xf3b779 },
+    { speed: 0.09, phase: 1.8, depth: 0.56, size: 1.3, color: 0xffc9a8 },
+    { speed: -0.11, phase: 3.8, depth: 0.72, size: 0.95, color: 0x7fd3e6 },
   ].forEach((f) => {
     const mesh = makeFish(f.color, f.size);
     scene.add(mesh);
@@ -892,6 +922,42 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
       ball(g, 0.15, 0x333333, -0.4, 3.35, 2, { cast: false });
       ball(g, 0.15, 0x333333, 0.4, 3.35, 2, { cast: false });
       ball(g, 0.2, 0xe88aa0, 0, 3, 2.15, { cast: false });
+    } else if (kind === 'yellow_bird' || kind === 'chocobo') {
+      // チョコボ: ふわふわ黄色い大きな鳥。長い足とくちばしが特徴
+      const body = ball(g, 2.0, 0xffd84a, 0, 3.2, -0.2); parts.body = body; body.scale.set(1.05, 0.95, 1.2);
+      ball(g, 1.3, 0xffe36a, 0, 3.6, 0.8).scale.set(1, 0.9, 1);
+      // しっぽ羽
+      parts.tail = new THREE.Group(); parts.tail.position.set(0, 3.6, -1.8); g.add(parts.tail);
+      [[-0.7, 0.4, -0.8, -0.35], [0, 0.7, -1.1, 0], [0.7, 0.4, -0.8, 0.35]].forEach(([x, y, z, rot]) => {
+        const f = cone(parts.tail, 0.55, 2.2, 0xffb830, x, y, z); f.rotation.x = -0.8; f.rotation.z = rot;
+      });
+      // 長い首と頭
+      parts.headPivot = new THREE.Group(); parts.headPivot.position.set(0, 4.6, 0.9); g.add(parts.headPivot);
+      rod(parts.headPivot, 0.45, 2.2, 0xffd84a, 0, 1.0, 0);
+      ball(parts.headPivot, 1.05, 0xffe36a, 0, 2.2, 0.2);
+      // くちばし
+      const beakTop = cone(parts.headPivot, 0.42, 1.6, 0xffa726, 0, 2.0, 1.2); beakTop.rotation.x = Math.PI / 2;
+      const beakBot = cone(parts.headPivot, 0.3, 1.1, 0xff9800, 0, 1.75, 1.0); beakBot.rotation.x = Math.PI / 2;
+      // 目
+      ball(parts.headPivot, 0.22, 0x2f6fd6, -0.55, 2.45, 0.9, { cast: false });
+      ball(parts.headPivot, 0.22, 0x2f6fd6, 0.55, 2.45, 0.9, { cast: false });
+      ball(parts.headPivot, 0.1, 0xffffff, -0.62, 2.55, 1.05, { cast: false });
+      ball(parts.headPivot, 0.1, 0xffffff, 0.48, 2.55, 1.05, { cast: false });
+      // 頭の赤い羽（トサカ）
+      [[-0.35, 0.6, 0.1, -0.4], [0, 0.8, -0.1, 0], [0.35, 0.6, 0.1, 0.4]].forEach(([x, y, z, rot]) => {
+        const crest = cone(parts.headPivot, 0.28, 1.3, 0xff6b5a, x, 3.1 + y * 0.2, z); crest.rotation.z = rot; crest.rotation.x = -0.3;
+      });
+      // 翼
+      const wingL = ball(g, 1.1, 0xffcc33, -1.7, 3.2, 0); wingL.scale.set(0.45, 0.85, 1.2); wingL.rotation.z = 0.35;
+      const wingR = ball(g, 1.1, 0xffcc33, 1.7, 3.2, 0); wingR.scale.set(0.45, 0.85, 1.2); wingR.rotation.z = -0.35;
+      parts.wingL = wingL; parts.wingR = wingR;
+      // 長い足
+      [-0.7, 0.7].forEach((x) => {
+        rod(g, 0.2, 2.8, 0xf39a2d, x, 1.3, 0.2);
+        rod(g, 0.18, 1.0, 0xf39a2d, x - 0.25, 0.15, 0.55).rotation.z = 0.35;
+        rod(g, 0.18, 1.0, 0xf39a2d, x + 0.25, 0.15, 0.55).rotation.z = -0.35;
+        rod(g, 0.18, 0.9, 0xf39a2d, x, 0.15, -0.15).rotation.x = -0.35;
+      });
     } else {
       const body = box(g, 4.4, 2.8, 2.6, 0xfffdf5, 0, 2.6, 0, { receive: true }); parts.body = body;
       ball(g, 0.85, 0x6d5542, -1.2, 3.5, 1.34); ball(g, 0.7, 0x6d5542, 1.2, 1.9, 1.34);
@@ -1211,6 +1277,95 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     return (gifts.find((r) => r.key === favorite) || gifts[0] || {}).key || favorite || 'vegetable';
   }
 
+  function makeCityBuilding(kind) {
+    const g = new THREE.Group();
+    if (kind === 'house') {
+      box(g, 28, 18, 24, 0xf2d9a6, 0, 9, 0);
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(22, 16, 4), mat(0xd96b52));
+      roof.position.set(0, 26, 0); roof.rotation.y = Math.PI / 4; roof.castShadow = true; g.add(roof);
+      box(g, 6, 9, 1.2, 0x8a5a3a, 0, 4.5, 12.5);
+    } else if (kind === 'park') {
+      box(g, 30, 2, 30, 0x9ed27a, 0, 1, 0);
+      [[-7,-7],[7,-7],[-7,7],[7,7],[0,0]].forEach(([x,z],i) => {
+        cyl(g, 2, 2, 8, 0x8a5a3a, x, 4, z);
+        ball(g, 6, [0x6fcf6a,0x7fda76,0x5fcf7a][i%3], x, 11, z);
+      });
+    } else if (kind === 'farm_plot') {
+      box(g, 30, 2, 30, 0xcaa06a, 0, 1, 0);
+      for (let r=0;r<3;r++) for (let c=0;c<3;c++) {
+        ball(g, 2.2, 0x7fcf5a, -8+c*8, 3.5, -8+r*8);
+      }
+    } else if (kind === 'workshop_k') {
+      box(g, 30, 20, 26, 0xd8c7a0, 0, 10, 0);
+      box(g, 32, 4, 28, 0x888888, 0, 22, 0);
+      box(g, 8, 10, 1.2, 0x6b4a2e, 0, 5, 13.5);
+      cyl(g, 2.5, 2.5, 12, 0x999999, 11, 28, -6);
+    } else if (kind === 'wind_turbine') {
+      cyl(g, 2.2, 3.2, 34, 0xf0f0ea, 0, 17, 0);
+      ball(g, 3, 0xfafafa, 0, 34, 0);
+      for (let i=0;i<3;i++) {
+        const blade = box(g, 2.2, 18, 1, 0xffffff, 0, 43, 0);
+        blade.rotation.z = (Math.PI*2/3)*i;
+        blade.position.y = 34 + Math.sin(blade.rotation.z)*9;
+        blade.position.x = Math.cos(blade.rotation.z)*9;
+      }
+    } else if (kind === 'diesel_generator') {
+      box(g, 28, 16, 22, 0x888b90, 0, 8, 0);
+      box(g, 18, 10, 10, 0x66686d, 0, 13, 0);
+      cyl(g, 2, 2, 10, 0x777777, 10, 21, 4);
+      ball(g, 2.5, 0x555555, -9, 10, 12);
+    } else if (kind === 'hydro_plant') {
+      box(g, 30, 18, 24, 0xb8d4e8, 0, 9, 0);
+      box(g, 32, 4, 26, 0x6f8fa8, 0, 20, 0);
+      cyl(g, 7, 7, 4, 0x7fc8ea, 0, 4, 16);
+      cyl(g, 4, 4, 4, 0x5aaed8, 0, 4, 16);
+      box(g, 4, 10, 2, 0x8a5a3a, -10, 5, 13);
+    } else {
+      box(g, 20, 14, 20, 0xcccccc, 0, 7, 0);
+    }
+    return g;
+  }
+
+  function syncCityBuildings(data) {
+    const city = data.city || {};
+    const seen = new Set();
+    (city.parcels || []).forEach((parcel) => {
+      if (!parcel.building) return;
+      const spot = PARCEL_SPOTS[parcel.id];
+      if (!spot) return;
+      const id = `city-${parcel.id}`;
+      seen.add(id);
+      let g = groups.get(id);
+      const kind = parcel.building.building_key;
+      if (!g || g.userData.kind !== kind) {
+        if (g) { scene.remove(g); }
+        g = makeCityBuilding(kind);
+        g.userData.kind = kind;
+        g.position.set(spot.x, 0, spot.y);
+        scene.add(g);
+        groups.set(id, g);
+      }
+      // ??????????????????????
+      const state = parcel.prosperity?.state;
+      g.traverse((obj) => {
+        if (obj.isMesh && obj.material && obj.material.color) {
+          if (!obj.userData.baseColor) obj.userData.baseColor = obj.material.color.getHex();
+          const base = new THREE.Color(obj.userData.baseColor);
+          if (state === 'declining' || state === 'abandoned') {
+            base.lerp(new THREE.Color(0x888888), 0.45);
+          } else if (state === 'prosperous') {
+            base.lerp(new THREE.Color(0xffffff), 0.08);
+          }
+          obj.material.color.copy(base);
+        }
+      });
+    });
+    // remove old
+    groups.forEach((g, id) => {
+      if (id.startsWith('city-') && !seen.has(id)) { scene.remove(g); groups.delete(id); }
+    });
+  }
+
   function buildInteractables(data) {
     const items = [];
     const accountId = state.account.id;
@@ -1335,6 +1490,33 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
         actions,
       });
     });
+
+    // ---- ??????????????MVP? ----
+    const city = data.city || {};
+    (city.parcels || []).forEach((parcel) => {
+      const spot = PARCEL_SPOTS[parcel.id];
+      if (!spot) return;
+      const b = parcel.building;
+      const locked = !parcel.unlocked;
+      const title = `${b ? b.emoji + ' ' + b.name : '?? ????'} ${parcel.name}`;
+      const info = locked ? '????????????????????'
+        : (b ? `${b.description}` : `??:${parcel.terrain}???????????`);
+      const detail = `??:${parcel.prosperity?.label || '-'} / ???:${parcel.prosperity?.score ?? '-'}${b ? ` / ??:${b.power > 0 ? '+' : ''}${b.power}` : ''}`;
+      const actions = [];
+      if (!locked && !b) {
+        actions.push({ label: '????????', primary: true, run: () => { say(spot.x, spot.y, '????????????????????', 'gold'); } });
+      }
+      if (!locked && b) {
+        actions.push({ label: '????', run: () => {
+          if (!confirm(parcel.name + '?' + b.name + '?????????')) return;
+          farmPost('/api/farm/city/demolish', { account_id: accountId, parcel_id: parcel.id });
+        }});
+      }
+      items.push({
+        id: `parcel-${parcel.id}`, type: 'parcel', x: spot.x, y: spot.y, r: 40, parcel,
+        title, info, detail, actions,
+      });
+    });
     const fishProfile = data.fishing_profile || {};
     [
       { key: 'river', x: 660, y: 560, name: '🌊 川の釣り場', info: '広くなった川のほとりで 竿を出せます。歩いて川は渡れません。' },
@@ -1354,6 +1536,7 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
       });
     });
     interactables = items;
+    syncCityBuildings(data);
     scenery = [];
     (data.buildings || []).forEach((b) => {
       for (let i = 0; i < Math.min(3, Number(b.count || 0)); i++) scenery.push(b);
@@ -1483,7 +1666,11 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     const swing = working ? Math.sin(t * 7) * 0.9 : Math.sin(t * 2) * 0.16;
     if (it.type === 'animal' || it.type === 'visitor') {
       const kind = it.type === 'visitor' ? it.visitor.key : it.animal.key;
-      const hop = kind === 'rabbit' ? Math.abs(Math.sin(t * 2.6)) * 0.5 + (happy ? Math.abs(Math.sin(t * 12)) * 0.6 : 0) : (happy ? Math.abs(Math.sin(t * 10)) * 0.5 : 0);
+      const hop = kind === 'rabbit'
+        ? Math.abs(Math.sin(t * 2.6)) * 0.5 + (happy ? Math.abs(Math.sin(t * 12)) * 0.6 : 0)
+        : kind === 'chocobo'
+          ? Math.abs(Math.sin(t * 3.2)) * 0.35 + (happy ? Math.abs(Math.sin(t * 12)) * 0.8 : 0)
+          : (happy ? Math.abs(Math.sin(t * 10)) * 0.5 : 0);
       g.position.y = hop;
       if (g.userData.heart) g.userData.heart.position.y = 7.4 + Math.sin(t * 3) * 0.7;
       g.rotation.y = a.facing < 0 ? -Math.PI / 2 : Math.PI / 2;
@@ -1495,12 +1682,17 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
         g.traverse((o) => {
           if (o.type !== 'Group' || o === g) return;
           if (o.children.some((c) => c.geometry?.type === 'SphereGeometry') && o.position.y > 2.5) {
-            if (kind === 'chicken') o.rotation.x = Math.sin(t * 2.1) * 0.28 + (happy ? Math.sin(t * 14) * 0.25 : 0);
+            if (kind === 'chicken' || kind === 'chocobo') o.rotation.x = Math.sin(t * 2.1) * 0.28 + (happy ? Math.sin(t * 14) * 0.25 : 0);
             else o.rotation.z = Math.sin(t * 5) * 0.25 + (happy ? Math.sin(t * 12) * 0.3 : 0);
           }
         });
       }
       if (kind === 'cow') g.children.forEach((o) => { if (o.type === 'Group') o.rotation.z = Math.sin(t * 4) * 0.35 + (happy ? Math.sin(t * 14) * 0.4 : 0); });
+      if (kind === 'chocobo') {
+        g.children.forEach((o) => {
+          if (o.type === 'Group' && o.position.z < -1) o.rotation.y = Math.sin(t * 3) * 0.25; // tail sway
+        });
+      }
     } else if (it.type === 'worker') {
       g.rotation.y = a.facing < 0 ? -0.7 : 0.7;
       g.position.y = Math.sin(t * 2) * 0.12;
@@ -1756,13 +1948,16 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     });
     lakeFish.forEach((f) => {
       const a = nowMs / 1000 * f.speed + f.phase;
-      const x = lakeX + Math.cos(a) * LAKE_RX * f.depth;
-      const z = lakeZ + Math.sin(a) * LAKE_RZ * f.depth;
-      const dx = -Math.sin(a) * LAKE_RX;
-      const dz = Math.cos(a) * LAKE_RZ;
-      f.mesh.position.set(x, 2.1 + Math.sin(nowMs / 420 + f.phase * 3) * 0.14, z);
-      f.mesh.rotation.y = Math.atan2(-dz, dx);
-      f.mesh.userData.tail.rotation.y = Math.sin(nowMs / 180 + f.phase * 4) * 0.55;
+      const wobble = Math.sin(nowMs / 900 + f.phase * 2.1) * 0.12;
+      const depth = Math.min(0.88, Math.max(0.18, f.depth + wobble * 0.18));
+      const x = lakeX + Math.cos(a) * LAKE_RX * depth + Math.sin(a * 1.7 + f.phase) * 10;
+      const z = lakeZ + Math.sin(a) * LAKE_RZ * depth + Math.cos(a * 1.3 + f.phase) * 6;
+      const a2 = a + 0.02 * Math.sign(f.speed || 1);
+      const x2 = lakeX + Math.cos(a2) * LAKE_RX * depth + Math.sin(a2 * 1.7 + f.phase) * 10;
+      const z2 = lakeZ + Math.sin(a2) * LAKE_RZ * depth + Math.cos(a2 * 1.3 + f.phase) * 6;
+      f.mesh.position.set(x, 2.2 + Math.sin(nowMs / 420 + f.phase * 3) * 0.18, z);
+      f.mesh.rotation.y = Math.atan2(-(z2 - z), x2 - x);
+      f.mesh.userData.tail.rotation.y = Math.sin(nowMs / 160 + f.phase * 4) * 0.65;
     });
     riverFish.forEach((f) => {
       f.t = (f.t + f.speed * dt + 1) % 1;

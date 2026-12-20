@@ -123,6 +123,27 @@ class ProgressStore:
                 )
             """)
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS farm_city_areas (
+                    account_id INTEGER NOT NULL,
+                    area_key TEXT NOT NULL,
+                    unlocked INTEGER NOT NULL DEFAULT 0,
+                    unlocked_at TEXT,
+                    PRIMARY KEY (account_id, area_key)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS farm_parcel_buildings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id INTEGER NOT NULL,
+                    parcel_id TEXT NOT NULL,
+                    building_key TEXT NOT NULL,
+                    built_at TEXT NOT NULL,
+                    condition_pct INTEGER NOT NULL DEFAULT 100,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    UNIQUE(account_id, parcel_id)
+                )
+            """)
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS farm_inventory (
                     account_id INTEGER NOT NULL,
                     resource TEXT NOT NULL,
@@ -1047,7 +1068,7 @@ class ProgressStore:
         )
 
     def _visitor_dict(self, row) -> Dict[str, Any]:
-        animal = farm_catalog.ANIMALS.get(row["animal"], {})
+        animal = farm_catalog.ALL_ANIMALS.get(row["animal"], {})
         bond = int(row["bond"] or 0)
         relation = farm_catalog.relationship_info(bond)
         favorite = row["favorite"] if "favorite" in row.keys() and row["favorite"] else animal.get("favorite_gift")
@@ -1074,6 +1095,197 @@ class ProgressStore:
             "can_invite": bond >= farm_catalog.BOND_MAX,
             "appeared_on": row["appeared_on"], "last_gift_at": row["last_gift_at"],
         }
+
+    def _ensure_city_areas(self, conn, account_id: int) -> None:
+        for key, area in farm_catalog.MAP_AREAS.items():
+            unlocked = 1 if area.get("unlocked_default") else 0
+            conn.execute(
+                "INSERT OR IGNORE INTO farm_city_areas (account_id, area_key, unlocked, unlocked_at) VALUES (?, ?, ?, ?)",
+                (account_id, key, unlocked, farm_catalog.now_iso() if unlocked else None),
+            )
+
+    def _get_city_state(self, conn, account_id: int) -> Dict[str, Any]:
+        self._ensure_city_areas(conn, account_id)
+        area_rows = conn.execute(
+            "SELECT area_key, unlocked, unlocked_at FROM farm_city_areas WHERE account_id = ?",
+            (account_id,),
+        ).fetchall()
+        area_states = {row["area_key"]: bool(row["unlocked"]) for row in area_rows}
+        for key, area in farm_catalog.MAP_AREAS.items():
+            if key not in area_states:
+                area_states[key] = bool(area.get("unlocked_default"))
+
+        placed_rows = conn.execute(
+            "SELECT id, parcel_id, building_key, built_at, condition_pct, active FROM farm_parcel_buildings WHERE account_id = ?",
+            (account_id,),
+        ).fetchall()
+        placed = [dict(row) for row in placed_rows]
+        placed_by_parcel = {row["parcel_id"]: row for row in placed}
+
+        # compute metrics first (needs power_ok)
+        farm_state = conn.execute("SELECT * FROM farm_state WHERE account_id = ?", (account_id,)).fetchone()
+        inv_rows = conn.execute("SELECT resource, amount FROM farm_inventory WHERE account_id = ?", (account_id,)).fetchall()
+        inventory = {row["resource"]: row["amount"] for row in inv_rows}
+        metrics = farm_catalog.compute_city_metrics(area_states, placed, dict(farm_state) if farm_state else {}, inventory)
+
+        parcels = []
+        for pid, pdef in farm_catalog.PARCELS.items():
+            area_key = pdef["area"]
+            unlocked = bool(area_states.get(area_key))
+            building = placed_by_parcel.get(pid)
+            bdef = farm_catalog.PLACEABLE_BUILDINGS.get(building["building_key"]) if building else None
+            prosperity = farm_catalog.parcel_prosperity(pdef, building, metrics["power_ok"], unlocked)
+            parcels.append({
+                "id": pid,
+                **pdef,
+                "unlocked": unlocked,
+                "building": ({
+                    **building,
+                    "name": bdef["name"],
+                    "emoji": bdef["emoji"],
+                    "category": bdef["category"],
+                    "power": bdef.get("power", 0),
+                    "pollution": bdef.get("pollution", 0),
+                    "happiness": bdef.get("happiness", 0),
+                    "description": bdef.get("description", ""),
+                } if building and bdef else None),
+                "prosperity": prosperity,
+            })
+
+        areas = []
+        for key, adef in farm_catalog.MAP_AREAS.items():
+            area_parcels = [p for p in parcels if p["area"] == key]
+            flourishing = sum(1 for p in area_parcels if p["prosperity"]["state"] == "prosperous")
+            declining = sum(1 for p in area_parcels if p["prosperity"]["state"] in ("declining", "abandoned"))
+            areas.append({
+                "key": key,
+                **adef,
+                "unlocked": bool(area_states.get(key)),
+                "parcel_count": len(area_parcels),
+                "flourishing_count": flourishing,
+                "declining_count": declining,
+            })
+
+        buildable = []
+        for key, bdef in farm_catalog.PLACEABLE_BUILDINGS.items():
+            buildable.append({"key": key, **bdef})
+
+        return {
+            "areas": areas,
+            "parcels": parcels,
+            "buildable": buildable,
+            "metrics": metrics,
+        }
+
+    def unlock_city_area(self, account_id: int, area_key: str) -> Dict[str, Any]:
+        with self.lock, self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            self._ensure_city_areas(conn, account_id)
+            adef = farm_catalog.MAP_AREAS.get(area_key)
+            if not adef:
+                raise ValueError("???????????")
+            row = conn.execute(
+                "SELECT unlocked FROM farm_city_areas WHERE account_id = ? AND area_key = ?",
+                (account_id, area_key),
+            ).fetchone()
+            if row and row["unlocked"]:
+                raise ValueError("????????????????")
+            # requirements
+            req = adef.get("requires") or {}
+            if req.get("village_rank"):
+                city = self._get_city_state(conn, account_id)
+                need = int(req["village_rank"])
+                if city["metrics"]["village_rank"] < need:
+                    raise ValueError(f"????{need}????????: {city['metrics']['village_rank']}?")
+            cost = int(adef.get("unlock_cost", 0))
+            if cost > 0:
+                self._spend(conn, account_id, cost)
+            conn.execute(
+                "UPDATE farm_city_areas SET unlocked = 1, unlocked_at = ? WHERE account_id = ? AND area_key = ?",
+                (farm_catalog.now_iso(), account_id, area_key),
+            )
+        data = self.get_farm(account_id)
+        data["event"] = {"message": f"{adef['name']} ???????????????????", "kind": "area_unlock"}
+        return data
+
+    def build_parcel_building(self, account_id: int, parcel_id: str, building_key: str) -> Dict[str, Any]:
+        with self.lock, self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            self._ensure_city_areas(conn, account_id)
+            parcel = farm_catalog.PARCELS.get(parcel_id)
+            if not parcel:
+                raise ValueError("??????????")
+            bdef = farm_catalog.PLACEABLE_BUILDINGS.get(building_key)
+            if not bdef:
+                raise ValueError("??????????")
+            area_row = conn.execute(
+                "SELECT unlocked FROM farm_city_areas WHERE account_id = ? AND area_key = ?",
+                (account_id, parcel["area"]),
+            ).fetchone()
+            if not area_row or not area_row["unlocked"]:
+                raise ValueError("????????????????")
+            existing = conn.execute(
+                "SELECT 1 FROM farm_parcel_buildings WHERE account_id = ? AND parcel_id = ?",
+                (account_id, parcel_id),
+            ).fetchone()
+            if existing:
+                raise ValueError("?????????????????????????")
+            # terrain requirement
+            req_terrain = bdef.get("requires_terrain")
+            if req_terrain and parcel.get("terrain") != req_terrain:
+                raise ValueError(f"?????{req_terrain}?????????????")
+            # tool requirement
+            tool = bdef.get("tool")
+            if tool:
+                has_tool = conn.execute(
+                    "SELECT 1 FROM farm_tools WHERE account_id = ? AND tool_key = ?",
+                    (account_id, tool),
+                ).fetchone()
+                if not has_tool:
+                    tool_name = farm_catalog.TOOLS.get(tool, {}).get("name", tool)
+                    raise ValueError(f"???? {tool_name} ?????????????")
+            # cost
+            self._spend(conn, account_id, int(bdef.get("cost_points", 0)))
+            for res, amount in (bdef.get("cost_resources") or {}).items():
+                have = conn.execute(
+                    "SELECT amount FROM farm_inventory WHERE account_id = ? AND resource = ?",
+                    (account_id, res),
+                ).fetchone()
+                have_amt = have["amount"] if have else 0
+                if have_amt < amount:
+                    name = farm_catalog.RESOURCE_META.get(res, {}).get("name", res)
+                    raise ValueError(f"{name}???????{amount - have_amt}????")
+            for res, amount in (bdef.get("cost_resources") or {}).items():
+                conn.execute(
+                    "UPDATE farm_inventory SET amount = amount - ? WHERE account_id = ? AND resource = ?",
+                    (amount, account_id, res),
+                )
+            conn.execute(
+                "INSERT INTO farm_parcel_buildings (account_id, parcel_id, building_key, built_at) VALUES (?, ?, ?, ?)",
+                (account_id, parcel_id, building_key, farm_catalog.now_iso()),
+            )
+            conn.execute("UPDATE farm_state SET exp = exp + ? WHERE account_id = ?", (25, account_id))
+        data = self.get_farm(account_id)
+        data["event"] = {"message": f"{parcel['name']} ? {bdef['name']} ?????", "kind": "build"}
+        return data
+
+    def demolish_parcel_building(self, account_id: int, parcel_id: str) -> Dict[str, Any]:
+        with self.lock, self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT building_key FROM farm_parcel_buildings WHERE account_id = ? AND parcel_id = ?",
+                (account_id, parcel_id),
+            ).fetchone()
+            if not row:
+                raise ValueError("?????????????")
+            bdef = farm_catalog.PLACEABLE_BUILDINGS.get(row["building_key"], {})
+            conn.execute(
+                "DELETE FROM farm_parcel_buildings WHERE account_id = ? AND parcel_id = ?",
+                (account_id, parcel_id),
+            )
+        data = self.get_farm(account_id)
+        data["event"] = {"message": f"{farm_catalog.PARCELS.get(parcel_id, {}).get('name', '??')} ? {bdef.get('name','??')} ???????", "kind": "demolish"}
+        return data
 
     def get_farm(self, account_id: int) -> Dict[str, Any]:
         with self.lock, self._connect() as conn:
@@ -1174,7 +1386,7 @@ class ProgressStore:
 
         animals = []
         for row in animal_rows:
-            animal = farm_catalog.ANIMALS.get(row["animal"])
+            animal = farm_catalog.ALL_ANIMALS.get(row["animal"])
             if not animal:
                 continue
             personality_key = row["personality"] if "personality" in row.keys() and row["personality"] else "genki"
@@ -1322,6 +1534,7 @@ class ProgressStore:
             if unlocked < farm_catalog.MAX_PLOTS else None
         )
         account = self.get_account(account_id)
+        city = self._get_city_state(conn, account_id)
         return {
             "account": account,
             "farm": {
@@ -1349,6 +1562,7 @@ class ProgressStore:
             "workers": workers,
             "catalog": farm_catalog.catalog(),
             "expansion_cost": expansion_cost,
+            "city": city,
         }
 
     def plant(self, account_id: int, plot: int, crop_key: str) -> Dict[str, Any]:
@@ -1420,6 +1634,8 @@ class ProgressStore:
             animal = farm_catalog.ANIMALS.get(animal_key)
             if not animal:
                 raise ValueError("そのどうぶつは いません")
+            if animal.get("encounter_only"):
+                raise ValueError("このどうぶつは お店では 買えません。牧場で 出会って 仲良くなろう！")
             self._spend(conn, account_id, animal["cost"])
             now = farm_catalog.now_iso()
             rng = random.Random()
@@ -1456,14 +1672,14 @@ class ProgressStore:
                 "SELECT * FROM farm_animals WHERE id = ? AND account_id = ?",
                 (animal_id, account_id),
             ).fetchone()
-            if not row or row["animal"] not in farm_catalog.ANIMALS:
+            if not row or row["animal"] not in farm_catalog.ALL_ANIMALS:
                 raise ValueError("どうぶつが 見つかりません")
             inv = self._inventory(conn, account_id)
             if inv.get(resource, 0) < amount:
                 raise ValueError(f"{meta['name']} が 足りません")
             self._add_resource(conn, account_id, resource, -amount)
 
-            animal_def = farm_catalog.ANIMALS[row["animal"]]
+            animal_def = farm_catalog.ALL_ANIMALS[row["animal"]]
             fullness = self._animal_fullness(row)
             gain_per = int(meta.get("feed_value", 1)) * 12
             # 好物ボーナス
@@ -1521,7 +1737,7 @@ class ProgressStore:
             if left <= 0:
                 raise ValueError("きょうは もう なかよし度が あがらないよ。また 明日 あげてね")
 
-            animal_def = farm_catalog.ANIMALS.get(row["animal"], {})
+            animal_def = farm_catalog.ALL_ANIMALS.get(row["animal"], {})
             favorite_keys = list(animal_def.get("favorite_food", []))
             if animal_def.get("favorite_gift"):
                 favorite_keys.append(animal_def["favorite_gift"])
@@ -1597,7 +1813,7 @@ class ProgressStore:
                 raise ValueError(
                     f"まだ 仲良く なっていません（なかよし度 {bond} / {farm_catalog.BOND_MAX}）"
                 )
-            if row["animal"] not in farm_catalog.ANIMALS:
+            if row["animal"] not in farm_catalog.ALL_ANIMALS:
                 raise ValueError("その どうぶつは いません")
             now = farm_catalog.now_iso()
             conn.execute(
@@ -1623,9 +1839,9 @@ class ProgressStore:
                 "SELECT * FROM farm_animals WHERE id = ? AND account_id = ?",
                 (animal_id, account_id),
             ).fetchone()
-            if not row or row["animal"] not in farm_catalog.ANIMALS:
+            if not row or row["animal"] not in farm_catalog.ALL_ANIMALS:
                 raise ValueError("どうぶつが 見つかりません")
-            animal_def = farm_catalog.ANIMALS[row["animal"]]
+            animal_def = farm_catalog.ALL_ANIMALS[row["animal"]]
             fullness = self._animal_fullness(row)
             need = int(animal_def.get("fullness_need", farm_catalog.ANIMAL_PRODUCE_THRESHOLD))
             if fullness < need:

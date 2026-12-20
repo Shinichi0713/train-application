@@ -37,7 +37,7 @@ from .models import (
     FarmCookRequest, FarmEatRequest, FarmFeedAnimalRequest, FarmFishRequest, FarmGatherRequest,
     FarmGiftAnimalRequest, FarmGiftRequest, FarmGiftVisitorRequest, FarmHarvestRequest,
     FarmHireWorkerRequest, FarmInviteVisitorRequest, FarmPlantRequest, FarmShopBuyRequest,
-    FarmToolActionRequest, LoginRequest, MissionClaimRequest, QuizRequest,
+    FarmToolActionRequest, CityUnlockAreaRequest, CityBuildRequest, CityDemolishRequest, LoginRequest, MissionClaimRequest, QuizRequest,
 )
 from .store import ProgressStore
 
@@ -832,3 +832,32 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="127.0.0.1", port=8001)
+
+@app.post("/api/farm/city/unlock-area")
+def city_unlock_area(request: CityUnlockAreaRequest):
+    try:
+        return store.unlock_city_area(request.account_id, request.area_key)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+
+@app.post("/api/farm/city/build")
+def city_build(request: CityBuildRequest):
+    try:
+        return store.build_parcel_building(request.account_id, request.parcel_id, request.building_key)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+
+@app.post("/api/farm/city/demolish")
+def city_demolish(request: CityDemolishRequest):
+    try:
+        return store.demolish_parcel_building(request.account_id, request.parcel_id)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
