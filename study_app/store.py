@@ -144,6 +144,17 @@ class ProgressStore:
                 )
             """)
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS farm_city_residents (
+                    account_id INTEGER NOT NULL,
+                    parcel_id TEXT NOT NULL,
+                    occupation TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    arrived_at TEXT NOT NULL,
+                    last_collected_at TEXT,
+                    PRIMARY KEY (account_id, parcel_id)
+                )
+            """)
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS farm_inventory (
                     account_id INTEGER NOT NULL,
                     resource TEXT NOT NULL,
@@ -1104,6 +1115,132 @@ class ProgressStore:
                 (account_id, key, unlocked, farm_catalog.now_iso() if unlocked else None),
             )
 
+    def _resident_name(self, occupation_key: str, parcel_id: str) -> str:
+        occ = farm_catalog.OCCUPATIONS.get(occupation_key, {})
+        base = occ.get("name", "??")
+        # deterministic-ish flavor name
+        names = {
+            "farmer": ["???", "??", "??", "??"],
+            "woodcutter": ["???", "??", "??", "??"],
+            "miner": ["???", "????", "???", "??"],
+            "artisan": ["???", "??", "??", "???"],
+            "engineer": ["???", "??", "??", "????"],
+            "merchant": ["???", "??", "??", "???"],
+            "ranger": ["???", "??", "???", "???"],
+            "scholar": ["???", "??", "???", "??"],
+        }
+        pool = names.get(occupation_key, [base])
+        idx = sum(ord(c) for c in (parcel_id + occupation_key)) % len(pool)
+        return pool[idx]
+
+    def _sync_city_residents(self, conn, account_id: int, placed: List[Dict[str, Any]], metrics: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """??????????/???????????????"""
+        now = datetime.now()
+        rows = conn.execute(
+            "SELECT parcel_id, occupation, name, arrived_at, last_collected_at FROM farm_city_residents WHERE account_id = ?",
+            (account_id,),
+        ).fetchall()
+        residents_by_parcel = {row["parcel_id"]: dict(row) for row in rows}
+        placed_by_parcel = {p["parcel_id"]: p for p in placed}
+
+        # remove residents whose building is gone
+        for pid in list(residents_by_parcel.keys()):
+            if pid not in placed_by_parcel:
+                conn.execute("DELETE FROM farm_city_residents WHERE account_id = ? AND parcel_id = ?", (account_id, pid))
+                del residents_by_parcel[pid]
+
+        existing_occ = [r["occupation"] for r in residents_by_parcel.values()]
+
+        # assign / maybe replace
+        for item in placed:
+            pid = item["parcel_id"]
+            bkey = item["building_key"]
+            current = residents_by_parcel.get(pid)
+            desired = farm_catalog.choose_resident_for_building(bkey, metrics, [o for o in existing_occ if not (current and o == current["occupation"])])
+            if current:
+                # if current occupation no longer fits or became unsuitable, move out
+                cur_score = farm_catalog.resident_suitability(current["occupation"], metrics)
+                fits = bkey in farm_catalog.OCCUPATIONS.get(current["occupation"], {}).get("fits", [])
+                pollution = int(metrics.get("pollution", 0))
+                food_stock = int(metrics.get("food_stock", 0))
+                # ????????????????????????????
+                # ?????????????
+                force_leave = (not fits) or cur_score < 30 or (pollution <= -6 and cur_score < 45) or (food_stock <= 0 and cur_score < 45)
+                if force_leave and (desired != current["occupation"] or cur_score < 30 or not fits):
+                    conn.execute("DELETE FROM farm_city_residents WHERE account_id = ? AND parcel_id = ?", (account_id, pid))
+                    if current["occupation"] in existing_occ:
+                        existing_occ.remove(current["occupation"])
+                    del residents_by_parcel[pid]
+                    current = None
+                else:
+                    # keep current
+                    continue
+            if not current and desired:
+                name = self._resident_name(desired, pid)
+                now_iso = farm_catalog.now_iso()
+                conn.execute(
+                    """INSERT OR REPLACE INTO farm_city_residents
+                       (account_id, parcel_id, occupation, name, arrived_at, last_collected_at)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (account_id, pid, desired, name, now_iso, now_iso),
+                )
+                residents_by_parcel[pid] = {
+                    "parcel_id": pid, "occupation": desired, "name": name,
+                    "arrived_at": now_iso, "last_collected_at": now_iso,
+                }
+                existing_occ.append(desired)
+
+        # production (autonomous collection)
+        for pid, res in residents_by_parcel.items():
+            occ = farm_catalog.OCCUPATIONS.get(res["occupation"], {})
+            produces = occ.get("produces") or {}
+            interval = int(occ.get("produce_interval_sec") or 0)
+            if not produces or interval <= 0:
+                continue
+            last_raw = res.get("last_collected_at") or res.get("arrived_at")
+            try:
+                last = datetime.fromisoformat(str(last_raw))
+            except Exception:
+                last = now
+            elapsed = max(0, (now - last).total_seconds())
+            ticks = int(elapsed // interval)
+            if ticks <= 0:
+                continue
+            ticks = min(ticks, 12)  # cap
+            for resource, amount in produces.items():
+                gain = int(amount) * ticks
+                if gain <= 0:
+                    continue
+                conn.execute(
+                    """INSERT INTO farm_inventory (account_id, resource, amount) VALUES (?, ?, ?)
+                       ON CONFLICT(account_id, resource) DO UPDATE SET amount = amount + excluded.amount""",
+                    (account_id, resource, gain),
+                )
+            new_last = last + __import__('datetime').timedelta(seconds=ticks * interval)
+            conn.execute(
+                "UPDATE farm_city_residents SET last_collected_at = ? WHERE account_id = ? AND parcel_id = ?",
+                (new_last.isoformat(sep=" ", timespec="seconds"), account_id, pid),
+            )
+            res["last_collected_at"] = new_last.isoformat(sep=" ", timespec="seconds")
+
+        # return list
+        out = []
+        for pid, res in residents_by_parcel.items():
+            occ = farm_catalog.OCCUPATIONS.get(res["occupation"], {})
+            out.append({
+                "parcel_id": pid,
+                "occupation": res["occupation"],
+                "occupation_name": occ.get("name", res["occupation"]),
+                "emoji": occ.get("emoji", "??"),
+                "name": res.get("name", "??"),
+                "arrived_at": res.get("arrived_at"),
+                "last_collected_at": res.get("last_collected_at"),
+                "desc": occ.get("desc", ""),
+                "produces": occ.get("produces") or {},
+            })
+        conn.commit()
+        return out
+
     def _get_city_state(self, conn, account_id: int) -> Dict[str, Any]:
         self._ensure_city_areas(conn, account_id)
         area_rows = conn.execute(
@@ -1122,11 +1259,45 @@ class ProgressStore:
         placed = [dict(row) for row in placed_rows]
         placed_by_parcel = {row["parcel_id"]: row for row in placed}
 
-        # compute metrics first (needs power_ok)
         farm_state = conn.execute("SELECT * FROM farm_state WHERE account_id = ?", (account_id,)).fetchone()
         inv_rows = conn.execute("SELECT resource, amount FROM farm_inventory WHERE account_id = ?", (account_id,)).fetchall()
         inventory = {row["resource"]: row["amount"] for row in inv_rows}
+        base_metrics = farm_catalog.compute_city_metrics(area_states, placed, dict(farm_state) if farm_state else {}, inventory)
+
+        # sync residents based on base metrics, then apply resident effects
+        residents = self._sync_city_residents(conn, account_id, placed, base_metrics)
+        residents_by_parcel = {r["parcel_id"]: r for r in residents}
+
+        # refresh inventory after resident production
+        inv_rows = conn.execute("SELECT resource, amount FROM farm_inventory WHERE account_id = ?", (account_id,)).fetchall()
+        inventory = {row["resource"]: row["amount"] for row in inv_rows}
+        # recompute metrics with resident effects
         metrics = farm_catalog.compute_city_metrics(area_states, placed, dict(farm_state) if farm_state else {}, inventory)
+        # resident contributions
+        for r in residents:
+            occ = farm_catalog.OCCUPATIONS.get(r["occupation"], {})
+            eff = occ.get("effect") or {}
+            metrics["food_production"] = metrics.get("food_production", 0) + int(eff.get("food_production", 0))
+            metrics["happiness"] = min(100, metrics.get("happiness", 0) + int(eff.get("happiness", 0)) * 2)
+            metrics["stability"] = min(100, metrics.get("stability", 0) + int(eff.get("stability", 0)))
+            metrics["jobs"] = metrics.get("jobs", 0) + int(eff.get("jobs", 0))
+            metrics["clean_score"] = min(100, metrics.get("clean_score", 0) + int(eff.get("clean_score", 0)))
+        # recompute derived after resident effects
+        food_consumption = max(1, metrics.get("food_consumption", 1))
+        metrics["food_self_sufficiency"] = min(100, int(metrics.get("food_production", 0) / food_consumption * 100)) if food_consumption else 100
+        metrics["autonomy"] = int((metrics.get("food_self_sufficiency", 0) + metrics.get("happiness", 0) + metrics.get("clean_score", 0) + metrics.get("stability", 0)) / 4)
+        autonomy = metrics["autonomy"]
+        if autonomy >= 80:
+            metrics["village_rank"] = 5
+        elif autonomy >= 65:
+            metrics["village_rank"] = 4
+        elif autonomy >= 50:
+            metrics["village_rank"] = 3
+        elif autonomy >= 35:
+            metrics["village_rank"] = 2
+        else:
+            metrics["village_rank"] = 1
+        metrics["population"] = len(residents)
 
         parcels = []
         for pid, pdef in farm_catalog.PARCELS.items():
@@ -1135,6 +1306,7 @@ class ProgressStore:
             building = placed_by_parcel.get(pid)
             bdef = farm_catalog.PLACEABLE_BUILDINGS.get(building["building_key"]) if building else None
             prosperity = farm_catalog.parcel_prosperity(pdef, building, metrics["power_ok"], unlocked)
+            resident = residents_by_parcel.get(pid)
             parcels.append({
                 "id": pid,
                 **pdef,
@@ -1149,6 +1321,7 @@ class ProgressStore:
                     "happiness": bdef.get("happiness", 0),
                     "description": bdef.get("description", ""),
                 } if building and bdef else None),
+                "resident": resident,
                 "prosperity": prosperity,
             })
 
@@ -1170,11 +1343,24 @@ class ProgressStore:
         for key, bdef in farm_catalog.PLACEABLE_BUILDINGS.items():
             buildable.append({"key": key, **bdef})
 
+        occupations = []
+        for key, occ in farm_catalog.OCCUPATIONS.items():
+            occupations.append({
+                "key": key,
+                "name": occ["name"],
+                "emoji": occ["emoji"],
+                "desc": occ.get("desc", ""),
+                "produces": occ.get("produces") or {},
+                "suitability": farm_catalog.resident_suitability(key, metrics),
+            })
+
         return {
             "areas": areas,
             "parcels": parcels,
             "buildable": buildable,
             "metrics": metrics,
+            "residents": residents,
+            "occupations": occupations,
         }
 
     def unlock_city_area(self, account_id: int, area_key: str) -> Dict[str, Any]:
@@ -1535,6 +1721,7 @@ class ProgressStore:
         )
         account = self.get_account(account_id)
         city = self._get_city_state(conn, account_id)
+        inventory = self._inventory(conn, account_id)
         return {
             "account": account,
             "farm": {

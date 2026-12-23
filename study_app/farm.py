@@ -694,6 +694,182 @@ PLACEABLE_BUILDINGS: Dict[str, Dict[str, Any]] = {
 }
 
 
+# 住人の職業。街パラメータに応じて住みやすい職業が変わる。
+# produces: 自律収集/生産（interval_secondsごとに最大capまで）
+OCCUPATIONS: Dict[str, Dict[str, Any]] = {
+    "farmer": {
+        "name": "農家", "emoji": "👩‍🌾",
+        "fits": ["house", "farm_plot"],
+        "likes": {"food_self_sufficiency": 40, "clean_score": 40},
+        "hates": {"pollution_max": -2},
+        "effect": {"food_production": 1, "happiness": 1},
+        "produces": {"vegetable": 1},
+        "produce_interval_sec": 120,
+        "desc": "畑と食料を支える。自給率やクリーンさが高い村を好む。野菜を自律的に生産する。",
+    },
+    "woodcutter": {
+        "name": "樵", "emoji": "🪓",
+        "fits": ["house", "park"],
+        "likes": {"clean_score": 35},
+        "hates": {"pollution_max": -4},
+        "effect": {"happiness": 1},
+        "produces": {"wood": 1},
+        "produce_interval_sec": 90,
+        "desc": "森から木材を集める。クリーンな村を好む。木材を自律的に収集する。",
+    },
+    "miner": {
+        "name": "採掘師", "emoji": "⛏️",
+        "fits": ["house", "workshop_k"],
+        "likes": {"jobs": 1, "stability": 35},
+        "hates": {},
+        "effect": {"jobs": 1},
+        "produces": {"stone": 1, "iron": 1},
+        "produce_interval_sec": 150,
+        "desc": "石や鉄を掘る。仕事場がある村を好む。石材/鉄を自律的に収集する。",
+    },
+    "artisan": {
+        "name": "職人", "emoji": "🧑‍🔧",
+        "fits": ["house", "workshop_k"],
+        "likes": {"jobs": 1, "power_ok": True},
+        "hates": {},
+        "effect": {"jobs": 1, "happiness": 1},
+        "produces": {"brick": 1},
+        "produce_interval_sec": 180,
+        "desc": "工房で働く。電力と仕事場がある村を好む。レンガを自律的に作る。",
+    },
+    "engineer": {
+        "name": "技師", "emoji": "👷",
+        "fits": ["wind_turbine", "diesel_generator", "hydro_plant", "workshop_k"],
+        "likes": {"power_demand": 1},
+        "hates": {},
+        "effect": {"stability": 2, "happiness": 1},
+        "produces": {},
+        "produce_interval_sec": 0,
+        "desc": "発電所や工房を守る。電力設備のある村に来る。",
+    },
+    "merchant": {
+        "name": "商人", "emoji": "🧑‍💼",
+        "fits": ["house"],
+        "likes": {"stability": 45, "housing": 2},
+        "hates": {"pollution_max": -3},
+        "effect": {"happiness": 2, "stability": 1},
+        "produces": {},
+        "produce_interval_sec": 0,
+        "desc": "にぎわいを運ぶ。安定して住みやすい村を好む。",
+    },
+    "ranger": {
+        "name": "森の番人", "emoji": "🧝",
+        "fits": ["house", "park"],
+        "likes": {"clean_score": 60, "happiness": 50},
+        "hates": {"pollution_max": -1},
+        "effect": {"clean_score": 2, "happiness": 2},
+        "produces": {"herb": 1},
+        "produce_interval_sec": 180,
+        "desc": "自然を守る。クリーンで幸せな村を好む。ハーブを自律的に集める。",
+    },
+    "scholar": {
+        "name": "学者", "emoji": "🧑‍🎓",
+        "fits": ["house"],
+        "likes": {"happiness": 55, "stability": 45},
+        "hates": {"pollution_max": -2},
+        "effect": {"happiness": 2},
+        "produces": {},
+        "produce_interval_sec": 0,
+        "desc": "学びを広める。落ち着いた村を好む。",
+    },
+}
+
+
+def resident_suitability(occupation_key: str, metrics: Dict[str, Any]) -> int:
+    """職業が今の村にどれだけ住みやすいか(0-100)。"""
+    occ = OCCUPATIONS.get(occupation_key)
+    if not occ:
+        return 0
+    score = 50
+    likes = occ.get("likes", {})
+    if "food_self_sufficiency" in likes:
+        score += 15 if metrics.get("food_self_sufficiency", 0) >= likes["food_self_sufficiency"] else -10
+    if "clean_score" in likes:
+        score += 15 if metrics.get("clean_score", 0) >= likes["clean_score"] else -10
+    if "happiness" in likes:
+        score += 10 if metrics.get("happiness", 0) >= likes["happiness"] else -8
+    if "stability" in likes:
+        score += 10 if metrics.get("stability", 0) >= likes["stability"] else -8
+    if "housing" in likes:
+        score += 8 if metrics.get("housing", 0) >= likes["housing"] else -5
+    if "jobs" in likes:
+        score += 8 if metrics.get("jobs", 0) >= likes["jobs"] else -5
+    if "power_demand" in likes:
+        score += 10 if (metrics.get("power_supply", 0) > 0 or metrics.get("building_count", 0) > 0) else -10
+    if likes.get("power_ok") is True:
+        score += 15 if metrics.get("power_ok") else -20
+
+    pollution = int(metrics.get("pollution", 0))
+    hates = occ.get("hates", {})
+    pmax = hates.get("pollution_max")
+    if pmax is not None and pollution < pmax:
+        score -= 20
+    # 汚染が進むと住民は離れる（全職業に影響）
+    if pollution <= -2:
+        score -= (abs(pollution) - 1) * 6
+    if pollution <= -6:
+        score -= 15
+    # 自然系・知識系は汚染に特に弱い
+    if occupation_key in ("ranger", "farmer", "scholar", "woodcutter") and pollution <= -4:
+        score -= 10
+
+    # 食料: 十分なら住みやすく、不足すると離散する
+    food_stock = int(metrics.get("food_stock", 0))
+    food_self = int(metrics.get("food_self_sufficiency", 0))
+    if food_stock >= 20 and food_self >= 60:
+        score += 10  # 食料十分で住人が増えやすい
+    elif food_stock >= 8:
+        score += 4
+    if food_stock <= 0:
+        score -= 30
+    elif food_stock <= 3:
+        score -= 18
+    elif food_stock <= 7:
+        score -= 8
+    if food_self < 30:
+        score -= 10
+    # 電力が十分にあれば技師・職人は住みやすい
+    if occupation_key == "engineer":
+        if metrics.get("power_supply", 0) >= 4:
+            score += 12
+        if metrics.get("power_ok"):
+            score += 8
+        if pollution <= -6:
+            score -= 2  # ひどすぎる汚染は少し嫌がるが、電力設備があれば住める
+    if occupation_key == "artisan":
+        if metrics.get("power_ok"):
+            score += 10
+        if metrics.get("jobs", 0) >= 1:
+            score += 6
+        if pollution <= -6 and metrics.get("power_ok"):
+            score += 4  # 電力があれば工房仕事で住み続けやすい
+    return max(0, min(100, score))
+
+
+def choose_resident_for_building(building_key: str, metrics: Dict[str, Any], existing_keys: List[str]) -> Optional[str]:
+    """建物に住み着く職業を決める。条件が悪ければ None。"""
+    candidates = []
+    for key, occ in OCCUPATIONS.items():
+        if building_key not in occ.get("fits", []):
+            continue
+        score = resident_suitability(key, metrics)
+        dup = existing_keys.count(key)
+        score -= dup * 8
+        candidates.append((score, key))
+    if not candidates:
+        return None
+    candidates.sort(reverse=True)
+    best_score, best_key = candidates[0]
+    if best_score < 40:
+        return None
+    return best_key
+
+
 def parcel_prosperity(parcel: Dict[str, Any], building: Optional[Dict[str, Any]],
                       power_ok: bool, area_unlocked: bool) -> Dict[str, Any]:
     """区画の繁栄スコアを計算する。"""
