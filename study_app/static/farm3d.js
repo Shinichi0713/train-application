@@ -1326,6 +1326,31 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
     return g;
   }
 
+  function makeResidentFigure(occupation) {
+    const g = new THREE.Group();
+    const colors = {
+      farmer: 0x7fc05a, woodcutter: 0x8b5a2b, miner: 0x888888,
+      artisan: 0xd8a04a, engineer: 0x5aa0d8, merchant: 0xe0c06a,
+      ranger: 0x4fa86a, scholar: 0x8a7ad8,
+    };
+    const c = colors[occupation] || 0xd8b888;
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 2.8, 7, 8), mat(c));
+    body.position.y = 5.5; body.castShadow = true; g.add(body);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(2.4, 8, 8), mat(0xf2d2b0));
+    head.position.y = 10.5; head.castShadow = true; g.add(head);
+    if (occupation === 'woodcutter') {
+      const axe = new THREE.Mesh(new THREE.BoxGeometry(1, 5, 0.8), mat(0x8a5a3a));
+      axe.position.set(3.2, 6.5, 0); g.add(axe);
+    } else if (occupation === 'miner') {
+      const pick = new THREE.Mesh(new THREE.BoxGeometry(4.5, 1, 1), mat(0x999999));
+      pick.position.set(3, 8, 0); pick.rotation.z = -0.5; g.add(pick);
+    } else if (occupation === 'farmer') {
+      const hat = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.2, 0.8, 10), mat(0xe8d08a));
+      hat.position.y = 12.4; g.add(hat);
+    }
+    return g;
+  }
+
   function syncCityBuildings(data) {
     const city = data.city || {};
     const seen = new Set();
@@ -1345,7 +1370,6 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
         scene.add(g);
         groups.set(id, g);
       }
-      // ??????????????????????
       const state = parcel.prosperity?.state;
       g.traverse((obj) => {
         if (obj.isMesh && obj.material && obj.material.color) {
@@ -1359,10 +1383,31 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
           obj.material.color.copy(base);
         }
       });
+
+      const rid = `resident-${parcel.id}`;
+      const resident = parcel.resident;
+      if (resident) {
+        let rg = groups.get(rid);
+        if (!rg || rg.userData.occ !== resident.occupation) {
+          if (rg) { scene.remove(rg); }
+          rg = makeResidentFigure(resident.occupation);
+          rg.userData.occ = resident.occupation;
+          scene.add(rg);
+          groups.set(rid, rg);
+        }
+        rg.position.set(spot.x + 18, 0, spot.y + 12);
+        rg.visible = true;
+        rg.userData.baseX = spot.x + 18;
+        rg.userData.baseZ = spot.y + 12;
+        seen.add(rid);
+      } else {
+        const rg = groups.get(rid);
+        if (rg) { scene.remove(rg); groups.delete(rid); }
+      }
     });
     // remove old
     groups.forEach((g, id) => {
-      if (id.startsWith('city-') && !seen.has(id)) { scene.remove(g); groups.delete(id); }
+      if ((id.startsWith('city-') || id.startsWith('resident-')) && !seen.has(id)) { scene.remove(g); groups.delete(id); }
     });
   }
 
@@ -1491,24 +1536,27 @@ export function createFarmGame({ $, el, state, farmPost, resLabel }) {
       });
     });
 
-    // ---- ??????????????MVP? ----
+    // ---- まちづくり区画（シムシティ風MVP） ----
     const city = data.city || {};
     (city.parcels || []).forEach((parcel) => {
       const spot = PARCEL_SPOTS[parcel.id];
       if (!spot) return;
       const b = parcel.building;
+      const r = parcel.resident;
       const locked = !parcel.unlocked;
-      const title = `${b ? b.emoji + ' ' + b.name : '?? ????'} ${parcel.name}`;
-      const info = locked ? '????????????????????'
-        : (b ? `${b.description}` : `??:${parcel.terrain}???????????`);
-      const detail = `??:${parcel.prosperity?.label || '-'} / ???:${parcel.prosperity?.score ?? '-'}${b ? ` / ??:${b.power > 0 ? '+' : ''}${b.power}` : ''}`;
+      const title = `${b ? b.emoji + ' ' + b.name : '📍 空き区画'} ${parcel.name}`;
+      const who = r ? `${r.emoji} ${r.name}（${r.occupation_name}）が住んでいます` : (b ? '住人はまだ来ていません' : '');
+      const info = locked ? '未開放エリア（まちづくりパネルから解放）'
+        : (b ? `${b.description}${who ? ' / ' + who : ''}` : `地形:${parcel.terrain}。建物を建てられます。`);
+      const produceText = r && r.produces ? Object.entries(r.produces).filter(([,v]) => v > 0).map(([k,v]) => `${k}+${v}`).join(' ') : '';
+      const detail = `状態:${parcel.prosperity?.label || '-'} / スコア:${parcel.prosperity?.score ?? '-'}${b ? ` / 電力:${b.power > 0 ? '+' : ''}${b.power}` : ''}${produceText ? ` / 自律収集:${produceText}` : ''}`;
       const actions = [];
       if (!locked && !b) {
-        actions.push({ label: '????????', primary: true, run: () => { say(spot.x, spot.y, '????????????????????', 'gold'); } });
+        actions.push({ label: '建設パネルで選ぶ', primary: true, run: () => { say(spot.x, spot.y, '下の「まちづくり」で建物を選んで建てよう', 'gold'); } });
       }
       if (!locked && b) {
-        actions.push({ label: '????', run: () => {
-          if (!confirm(parcel.name + '?' + b.name + '?????????')) return;
+        actions.push({ label: '取り壊す', run: () => {
+          if (!confirm(parcel.name + 'の' + b.name + 'を取り壊しますか？')) return;
           farmPost('/api/farm/city/demolish', { account_id: accountId, parcel_id: parcel.id });
         }});
       }

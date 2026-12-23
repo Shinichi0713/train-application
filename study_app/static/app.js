@@ -1,4 +1,4 @@
-import { createFarmGame } from './farm3d.js?v=3d13';
+import { createFarmGame } from './farm3d.js?v=3d14';
 import { createRoomScene } from './room3d.js?v=3d8';
 
 (() => {
@@ -1466,11 +1466,11 @@ import { createRoomScene } from './room3d.js?v=3d8';
       metrics.innerHTML = '';
       const items = [
         { label: '????', value: `?${m.village_rank || 1}`, sub: `??? ${m.autonomy || 0}%` },
+        { label: '??', value: `${m.population || 0}?`, sub: `??${m.housing || 0}` },
         { label: '??', value: `${m.power_supply || 0}/${m.power_demand || 0}`, sub: m.power_ok ? '??OK' : '???' },
         { label: '???', value: `${m.food_self_sufficiency || 0}%`, sub: `??${m.food_stock || 0}` },
-        { label: '???', value: `${m.happiness || 0}`, sub: `??${m.housing || 0}` },
+        { label: '???', value: `${m.happiness || 0}`, sub: `??${m.stability || 0}` },
         { label: '????', value: `${m.clean_score || 0}`, sub: `??${Math.abs(m.pollution || 0)}` },
-        { label: '???', value: `${m.stability || 0}`, sub: `??${m.building_count || 0}` },
       ];
       items.forEach((it) => {
         const card = el('div', 'farm-card city-metric-card');
@@ -1533,8 +1533,12 @@ import { createRoomScene } from './room3d.js?v=3d8';
         const card = el('div', 'farm-card city-parcel-card ' + (p.prosperity.state || ''));
         const b = p.building;
         const bText = b ? `${b.emoji} ${b.name}` : '???';
+        const r = p.resident;
+        const rText = r ? `${r.emoji} ${r.name}（${r.occupation_name}）` : (b ? '住人なし' : '—');
+        const produces = r && r.produces ? Object.entries(r.produces).filter(([,v]) => v > 0).map(([k,v]) => `${resourceName(data, k)}+${v}`).join(' ') : '';
         card.innerHTML = `<div class="farm-card-title">${p.name} <span class="parcel-state ${p.prosperity.state}">${p.prosperity.label}</span></div>
           <div class="hint">??:${p.terrain} / ${bText}</div>
+          <div class="hint">住人: ${rText}${produces ? ` / 自律収集: ${produces}` : ''}</div>
           <div class="hint">${b ? b.description : '?????????'}</div>
           <div class="hint">???:${p.prosperity.score}</div>`;
         parcels.appendChild(card);
